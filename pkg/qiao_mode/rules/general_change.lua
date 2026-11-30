@@ -114,7 +114,7 @@ local function chooseCandidate(room, player, isDeputy, shown, options)
   local guestFactions, commanderDetails = {}, {}
   for _, name in ipairs(shown) do
     if guestIllustrations and Guest.isGuest(room, name) then
-      guestFactions[name] = Guest.guestKingdoms(name)
+      guestFactions[name] = Guest.displayFactions(name, Guest.factionsOf(room, name))
     end
     local spec = Commander.commanders[name]
     if spec then
@@ -169,18 +169,55 @@ function M.changeTo(room, player, isDeputy, chosen, options)
   if Versions.is_lord(chosen) or Exchange.isLordGeneral(chosen) then return false, "restricted_lord" end
   if Exchange.isLordPosition(player, isDeputy) then return false, "restricted_lord" end
   if Wei.isPositionRestricted(room, player, isDeputy) then return false, "restricted" end
+  local entry = Guest.factionsOf(room, chosen)
+  local kingdom = kingdomOf(player)
+  if entry and entry.guest and not table.contains(entry.kingdoms, kingdom) then
+    local choices = table.filter(entry.kingdoms, function(k)
+      return options.any_kingdom or (not options.kingdoms and not options.extra_kingdoms)
+        or table.contains(options.kingdoms or {}, k) or table.contains(options.extra_kingdoms or {}, k)
+    end)
+    if #choices == 0 then choices = entry.kingdoms end
+    kingdom = choices[1]
+    if entry.source == "mixed" and #choices > 1 then
+      kingdom = room:askToChoice(player, { choices = choices, skill_name = options.skill_name or "changeDeputy",
+        prompt = "#qiao_change-entry-kingdom" })
+    end
+  end
   local oldName = positionName(player, isDeputy)
   if options.require_general_card and (oldName == nil or oldName == "" or Exchange.isSoldier(oldName)) then
     return false, "not_general_card"
   end
-  if oldName ~= nil and oldName ~= "" then
+  local mark = isDeputy and "__heg_deputy" or "__heg_general"
+  if options.hidden then
+    -- 先暗置离场的旧牌。新牌在首次明置之前始终不进入公共武将属性或变更日志。
+    local shown = isDeputy and player.deputyGeneral or player.general
+    if shown ~= "anjiang" then player:hideGeneral(isDeputy) end
+    if player.dead or positionName(player, isDeputy) ~= oldName then return false, "position_changed" end
     CardState.clearLeavingCardState(player, oldName, isDeputy)
+    local private = require "packages.qiao.pkg.qiao_mode.rules.private_marks"
+    private.setStored(room, player, mark, chosen, function(owner)
+      return (isDeputy and owner.deputyGeneral or owner.general) == "anjiang"
+    end)
+    local wrongPlace = isDeputy and Skill.MainPlace or Skill.DeputyPlace
+    for _, name in ipairs(Fk.generals[chosen]:getSkillNameList(true)) do
+      local sk = Fk.skills[name]
+      if not sk:hasTag(wrongPlace) then player:addFakeSkill(sk) end
+    end
+    local compulsory = table.find(player._fake_skills, function(sk) return sk:hasTag(Skill.Compulsory) end)
+    if compulsory then
+      player:addFakeSkill("reveal_skill&")
+    elseif player:isFakeSkill("reveal_skill&") then
+      player:loseFakeSkill("reveal_skill&")
+    end
+    room:sendLog {type = "#ChangeHiddenGeneral", from = player.id, arg = isDeputy and "deputyGeneral" or "mainGeneral"}
+  else
+    if oldName ~= nil and oldName ~= "" then CardState.clearLeavingCardState(player, oldName, isDeputy) end
+    local ok = room:changeHero(player, chosen, false, isDeputy, true, false, false)
+    if ok == false or positionName(player, isDeputy) ~= chosen then return false, "change_failed" end
+    room:setPlayerMark(player, mark, chosen)
   end
-  local ok = room:changeHero(player, chosen, false, isDeputy, true, false, false)
-  local newName = positionName(player, isDeputy)
-  if ok == false or newName ~= chosen then return false, "change_failed" end
-  room:setPlayerMark(player, isDeputy and "__heg_deputy" or "__heg_general", chosen)
-  if oldName and oldName ~= "" and not Exchange.isSoldier(oldName) then
+  Guest.recordEntry(room, chosen, kingdom)
+  if oldName and oldName ~= "" and not Exchange.isSoldier(oldName) and not options.retain_old_general then
     Discard.add(room, { oldName })
   end
   if options.from_pile ~= false then
@@ -314,6 +351,7 @@ function M.performSkillChangeDeputy(room, target, sourceHolder, skillName, optio
 end
 
 Fk:loadTranslationTable {
+  ["#qiao_change-entry-kingdom"] = "变更武将：选择新武将牌以哪个势力入场",
   ["changeDeputy"] = "变更副将",
   ["#qiao_change_general-choose"] = "变更武将：选择一名同势力武将",
   ["qiao_change_general-commander"] = "统领能力",

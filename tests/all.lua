@@ -1,4 +1,4 @@
-local suites = {}
+local suites = { __dofile("../../../tests/buchen.lua") }
 table.insert(suites, __dofile("../../../tests/shi_vector.lua"))
 table.insert(suites, __dofile("../../../tests/nu_generals.lua"))
 table.insert(suites, __dofile("../../../tests/robot_ai.lua"))

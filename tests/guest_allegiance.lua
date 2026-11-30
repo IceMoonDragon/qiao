@@ -70,13 +70,41 @@ end
 function Testqiao_guest_allegiance:testGuestResolutionOrder()
   local allowed = { "wu", "qun", "han", "jin" }
   local original = Guest.resolve("qiao_test__guest_partial", allowed)
-  lu.assertEquals(original.source, "original")
-  lu.assertEquals(original.kingdoms, { "wu" })
+  lu.assertEquals(original.source, "mixed")
+  lu.assertEquals(original.kingdoms, { "wu", "qun" })
+  lu.assertEquals(Guest.resolve("qiao_test__guest_partial", allowed, false).kingdoms, { "wu" })
   local guest = Guest.resolve("qiao_test__guest_dual_1", allowed)
   lu.assertEquals(guest.source, "guest")
   lu.assertEquals(guest.kingdoms, { "han" })
   lu.assertNil(Guest.resolve("qiao_test__guest_banned", allowed))
   lu.assertNil(Guest.resolve("qiao_test__wei_1", { "wu", "qun" }))
+end
+
+function Testqiao_guest_allegiance:testMixedGeneralCanPairAndRedrawWithEitherEntryIdentity()
+  local room = create {}
+  local name = "qiao_test__guest_partial"
+  local allowed = { "wu", "qun", "han" }
+  local map = {}
+  for _, g in ipairs({name, "qiao_test__wu_1", "qiao_test__qun_1"}) do map[g] = Guest.resolve(g, allowed) end
+  Guest.store(room, map)
+  lu.assertEquals(Guest.pairKingdoms(room, name, "qiao_test__wu_1"), { "wu" })
+  lu.assertEquals(Guest.pairKingdoms(room, name, "qiao_test__qun_1"), { "qun" })
+  lu.assertEquals(Guest.guestCandidates(room, {name, "qiao_test__wu_1"}), {name})
+  Guest.recordEntry(room, name, "wu")
+  lu.assertFalse(Guest.enteredAsGuest(room, name))
+  Guest.recordEntry(room, name, "qun")
+  lu.assertTrue(Guest.enteredAsGuest(room, name))
+  lu.assertNil(room:getBanner("qiao_entered_guest_generals_v1"))
+  Guest.recordEntry(room, name, "wu")
+  lu.assertFalse(Guest.enteredAsGuest(room, name))
+end
+
+function Testqiao_guest_allegiance:testThreePrintedFactionsResolveInOrder()
+  local name = "qiao_heg__weishujin028"
+  local g = assert(Fk.generals[name])
+  lu.assertEquals(g.qiaoKingdoms, {"wei","shu","jin"})
+  lu.assertEquals(Guest.resolve(name, {"wei","shu","jin"}).kingdoms, {"wei","shu","jin"})
+  lu.assertEquals(Guest.resolve(name, {"wei","jin"}).kingdoms, {"wei","jin"})
 end
 
 function Testqiao_guest_allegiance:testGuestPortraitUsesPublicRoomSetting()
@@ -88,7 +116,7 @@ function Testqiao_guest_allegiance:testGuestPortraitUsesPublicRoomSetting()
   client.banners.all_kingdoms = { "shu", "wu", "qun", "han" }
   lu.assertNil(client:guestCardFactions().qiao_heg__shu001)
   lu.assertNil(client:guestCardFactions().qiao_heg__wu010)
-  lu.assertNil(client:guestCardFactions().qiao_test__guest_partial)
+  lu.assertEquals(client:guestCardFactions().qiao_test__guest_partial, { "wu", "qun" })
   client.banners.all_kingdoms = { "qun", "han", "jin" }
   local factions = client:guestCardFactions()
   lu.assertEquals(factions.qiao_heg__shu001, { "han", "qun", "wei", "wu" })

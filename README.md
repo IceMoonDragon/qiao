@@ -35,7 +35,7 @@
 | 君临天下·兵情篇 | 矢、弩合计 24 张普通武将牌、2 张君主武将牌、5 种新增翼从。 |
 | 汉晋牌堆 | 162 个基础牌位、12 张替换牌、7 张游戏外势力锦囊。正式牌包含 14 张君主装备。[牌表及接线](docs/development/implementation/card-deck.md) |
 
-君主武将牌通过升变或继位取得。发包待实装，君临天下·不臣篇和纵横捭阖为空分包。逐将和翼从索引见[实现导航](docs/development/implementation/README.md#武将与翼从)，当前验收、暂行裁定和人工待复测项见[开发状态](docs/development/status.md)。
+君主武将牌通过升变或继位取得。君临天下·不臣篇收录 64 张普通武将牌、7 组专属野心家及效忠版和君董卓，提供四项统领。发包和纵横捭阖的进度见实现导航。逐将和翼从索引见[实现导航](docs/development/implementation/README.md#武将与翼从)，当前验收、暂行裁定和人工待复测项见[开发状态](docs/development/status.md)。
 
 ## 文档与开发
 

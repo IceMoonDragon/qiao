@@ -13,6 +13,7 @@ M.guests = {} -- general name -> guest regular kingdoms
 M.key = "qiao_general_factions_v1"
 M.guest_key = "qiao_guest_generals_v1"
 M.settingKey = "qiao_guest_replacement"
+local enteredKey = "qiao_entered_guest_generals_v1"
 
 function M.replacementEnabled(room)
   return not room or type(room.getSettings) ~= "function" or room:getSettings(M.settingKey) ~= false
@@ -67,23 +68,25 @@ local function allowedOriginalKingdoms(general, allowed)
   end)
 end
 
----Printed guest affiliations for cards whose original affiliations are all banned.
+---候选牌面显示可用的原势力和完整印刷客籍；配将与重抽只用本局允许的势力。
+function M.displayFactions(name, entry)
+  if not entry or not entry.guest then return end
+  local out = table.simpleClone(entry.originalKingdoms or {})
+  table.insertTableIfNeed(out, M.guestKingdoms(name))
+  return out
+end
+
 function M.replacementFactionsForDisplay(allowed)
   local factions = {}
-  for name, registered in pairs(M.guests) do
-    local general = Fk.generals[name]
-    if general and general.kingdom ~= "wild" and #allowedOriginalKingdoms(general, allowed) == 0 then
-      factions[name] = registered
-    end
+  for name in pairs(M.guests) do
+    factions[name] = M.displayFactions(name, M.resolve(name, allowed, true))
   end
   return factions
 end
 
 ---Resolve one general against this game's allowed kingdoms.
 ---
----Order: keep the printed affiliations that are allowed; only when every
----printed affiliation is banned does the guest faction take over. A wild
----general stays a wild main general and never uses guest factions.
+---任一原势力被禁时，保留可用原势力并启用本局允许的客籍。
 ---@param name string
 ---@param allowed string[]
 ---@param replacementEnabled? boolean
@@ -95,16 +98,16 @@ function M.resolve(name, allowed, replacementEnabled)
     return { name = name, source = "wild", kingdoms = {}, wild = true }
   end
   local original = allowedOriginalKingdoms(general, allowed)
-  if #original > 0 then
-    return { name = name, source = "original", kingdoms = original }
+  if replacementEnabled ~= false and #original < #Ban.affiliations(general) then
+    local guest = table.filter(M.guests[name] or {}, function(k) return table.contains(allowed, k) end)
+    if #guest > 0 then
+      local kingdoms = table.simpleClone(original)
+      table.insertTableIfNeed(kingdoms, guest)
+      return { name = name, source = #original > 0 and "mixed" or "guest", guest = true,
+        originalKingdoms = original, guestKingdoms = guest, kingdoms = kingdoms }
+    end
   end
-  if replacementEnabled == false then return nil end
-  local guest = table.filter(M.guests[name] or {}, function(kingdom)
-    return table.contains(allowed, kingdom)
-  end)
-  if #guest > 0 then
-    return { name = name, source = "guest", kingdoms = guest, guest = true }
-  end
+  if #original > 0 then return { name = name, source = "original", kingdoms = original } end
   return nil
 end
 
@@ -120,6 +123,8 @@ function M.store(room, factions)
       kingdoms = table.simpleClone(entry.kingdoms or {}),
     }
     if entry.guest then copy.guest = true end
+    if entry.originalKingdoms then copy.originalKingdoms = table.simpleClone(entry.originalKingdoms) end
+    if entry.guestKingdoms then copy.guestKingdoms = table.simpleClone(entry.guestKingdoms) end
     if entry.wild then copy.wild = true end
     factions[name] = copy
     if copy.guest then table.insert(guests, name) end
@@ -127,6 +132,7 @@ function M.store(room, factions)
   table.sort(guests)
   room:setTag(M.key, factions)
   room:setTag(M.guest_key, guests)
+  room:setTag(enteredKey, {})
   return factions
 end
 
@@ -172,7 +178,28 @@ end
 ---@return boolean
 function M.isGuest(room, name)
   local entry = M.factionsOf(room, name)
-  return entry ~= nil and entry.source == "guest"
+  return entry ~= nil and entry.guest == true
+end
+
+--- 记录武将牌在本局按客籍进入场上的身份。交换、明暗置和角色势力变化不重记。
+--- 选将时传入实际选择的势力，变更武将时沿用候选牌自己的客籍解析。
+function M.recordEntry(room, name, kingdom)
+  local entry = M.factionsOf(room, name)
+  local guest = false
+  if M.replacementEnabled(room) and entry and entry.guest then
+    local guestKingdoms = entry.guestKingdoms or entry.kingdoms
+    guest = kingdom and table.contains(guestKingdoms, kingdom)
+      and not table.contains(Ban.affiliations(Fk.generals[name]), kingdom)
+      or kingdom == nil and entry.source == "guest"
+  end
+  local entered = room:getTag(enteredKey) or {}
+  if (entered[name] == true) == guest then return end
+  entered[name] = guest or nil
+  room:setTag(enteredKey, entered)
+end
+
+function M.enteredAsGuest(room, name)
+  return (room:getTag(enteredKey) or {})[name] == true
 end
 
 ---@param room Room

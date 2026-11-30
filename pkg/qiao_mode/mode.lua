@@ -255,6 +255,8 @@ function M.create(base, name)
         -- Keep a normally resolved guest faction intact; only fill missing data
         -- when free assignment had to fall back outside the normal rule.
         if freeFallback then Guest.ensureFree(room, { main, deputy }) end
+        Guest.recordEntry(room, main, kingdom)
+        Guest.recordEntry(room, deputy, kingdom)
         selected[main], selected[deputy] = true, true
         for _, name in ipairs({ main, deputy }) do
           local original = table.find(unused, function(n)
@@ -566,7 +568,7 @@ function M.create(base, name)
   end
   table.insert(settings, 1, W.PreferenceGroup(ruleSettings))
   table.insert(settings, 2, selectionSettings)
-  local whitelist = { "qiao_generals", "qiao_bingqing", "qiao_cards", "qiao_mode" }
+  local whitelist = { "qiao_generals", "qiao_bingqing", "qiao_buchen", "qiao_cards", "qiao_mode" }
   return fk.CreateGameMode {
     name = name, minPlayer = locked and Locked.minPlayers or base.minPlayer,
     maxPlayer = locked and Locked.maxPlayers or base.maxPlayer,
@@ -577,6 +579,14 @@ function M.create(base, name)
     is_counted = countIn,
     reward_punish = function(self, victim, killer)
       local Counts=require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_qun"
+      local death = killer and victim.room.logic:getCurrentEvent():findParent(GameEvent.Death, true)
+      if killer and not killer.dead and killer.kingdom ~= "unknown"
+        and not (death and (death.data.extra_data or {}).ignorePunishment) then
+        local wild = killer.kingdom == "wild" and killer:getMark("__heg_construct_wild") == 0
+          and killer:getMark("__heg_join_wild") == 0
+        local punished = not wild and require("packages.hegemony.util").compareKingdomWith(killer, victim)
+        victim.room:setPlayerMark(killer, punished and "qiao_baoshi_punishment" or "qiao_baoshi_reward", 1)
+      end
       return Counts.withPhysicalCount(victim.room,function()
         return base.deathRewardAndPunish(self,victim,killer)
       end)

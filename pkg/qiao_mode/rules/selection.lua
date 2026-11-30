@@ -253,7 +253,7 @@ function M.askData(room, offers, guests, kingdom, seat)
   for _, name in ipairs(names) do
     local entry = Guest.factionsOf(room, name)
     -- 牌面显示完整客籍；配将合法性由上面的 pairing 按本局可用势力计算。
-    if entry and entry.source == "guest" then guestFactions[name] = Guest.guestKingdoms(name) end
+    guestFactions[name] = Guest.displayFactions(name, entry)
     if entry and entry.wild then wild[name] = true end
   end
   if freeAssign and guestIllustrations then
@@ -261,7 +261,7 @@ function M.askData(room, offers, guests, kingdom, seat)
     for name in pairs(Guest.guests) do
       if not guestFactions[name] and validFreeGeneral(name) then
         local entry = Guest.factionsOf(room, name)
-        if entry and entry.source == "guest" then guestFactions[name] = Guest.guestKingdoms(name) end
+        guestFactions[name] = Guest.displayFactions(name, entry)
       end
     end
   end

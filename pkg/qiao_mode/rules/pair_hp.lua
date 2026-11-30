@@ -78,7 +78,9 @@ end
 ---@param generalName string
 ---@return boolean
 function M.is_guest(generalName, room)
-  return room ~= nil and type(generalName) == "string" and Guest.isGuest(room, generalName)
+  if room == nil or type(generalName) ~= "string" then return false end
+  if room:getBanner("qiao_selection_finished") then return Guest.enteredAsGuest(room, generalName) end
+  return Guest.isGuest(room, generalName)
 end
 
 --- 配将是否满足应期条件（多势力或客将）。
@@ -111,6 +113,8 @@ function M.half_hp(main, deputy, room)
 end
 
 local function doubleHeavyPair(main, deputy)
+  -- 君董卓与吕布的升变组合按五点体力结算，不预留阴阳鱼。
+  if main == "qiao_heg__em_qun006" and deputy == "qiao_heg__qun002" then return false end
   return position_half(main, "mainMaxHpAdjustedValue") == 5
     and position_half(deputy, "deputyMaxHpAdjustedValue") == 5
 end
