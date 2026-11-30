@@ -18,6 +18,29 @@ local function spareWeapon(ai, id)
     and not ai.player:prohibitDiscard(id) and Cost.value(ai, id) <= 2
 end
 
+function play.qiao__sihai_liuqian_skill(ai)
+  if ai.player:isHandAreaSealed() then return end
+  local treasure = Fk:cloneCard("qiao__sihai_liuqian")
+  return Request.targets(ai, function(target)
+    if not ai:isEnemy(target) then return end
+    local _, gain = Removal.lootPair(ai, target, "he")
+    local cost = Cost.gainValue(ai, target, treasure) + Cost.gainValue(ai, ai.player, treasure)
+    if gain and gain > cost then return ai:hostileScore(target, gain - cost) end
+  end)
+end
+
+function play.qiao__wooden_ox_skill(ai)
+  local player = ai.player
+  local overflow = player:getHandcardNum() > player:getMaxCards()
+    and not table.find(player:getCardIds("j"), function(id) return Fk:getCardById(id).trueName == "supply_shortage" end)
+  local id, cost = Cost.cheapest(ai)
+  if id and (overflow or (player:getHandcardNum() >= 2 and cost <= 2)) then
+    ai:selectCard(id, true)
+    local reply = Request.reply(ai)
+    if reply ~= "" then return reply end
+  end
+end
+
 function M.minsi(ai)
   local budget = Income.unknown(ai, ai.player)
   local points = { [0] = { benefit = 0, cards = {} } }
@@ -270,7 +293,7 @@ function play.qiao__skill_jin016_2(ai)
 end
 
 function play.qiao__skill_shu010_1_recast(ai)
-  if Cost.select(ai, 1, 2) then return Request.reply(ai) end
+  if Cost.select(ai, 1, 2, nil, "iron_chain") then return Request.reply(ai) end
 end
 
 function play.qiao__skill_jin011_1(ai)
@@ -319,6 +342,27 @@ function M.alliance(ai, cooperation)
       if benefit > cost then return benefit - cost + 10 * attitude end
     end)
     if reply ~= "" then return reply end
+    ai:unSelectAllTargets()
+    ai:selectCard(material, false)
+  end
+  if not cooperation then
+    local player = ai.player
+    local weapon = table.find(ai:getEnabledCards(), function(id)
+      return ai.room:getCardArea(id) == Card.PlayerEquip and Fk:getCardById(id, true).name == "qiao__shenshou_sizhao"
+    end)
+    if weapon and (#player:getEquipments(Card.SubtypeWeapon) > 1 or table.find(player:getHandlyIds(), function(id)
+      local card = Fk:getCardById(id)
+      return card.sub_type == Card.SubtypeWeapon and card:getAttackRange(player) >= 2 and player:canUse(card)
+    end)) then
+      ai:selectCard(weapon, true)
+      local reply = Request.targets(ai, function(target)
+        if not ai:isEnemy(target) or not Heg.compareKingdomWith(target, player, true) then return end
+        local gift = Cost.gainValue(ai, target, Fk:getCardById(weapon, true))
+        local gain = Income.unknown(ai, player) - gift - 0.5
+        if gain > 0 then return gain end
+      end)
+      if reply ~= "" then return reply end
+    end
   end
   handler:selectSkill(name, { selected = false })
 end

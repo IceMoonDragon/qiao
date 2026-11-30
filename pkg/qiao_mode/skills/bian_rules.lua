@@ -9,6 +9,7 @@ local Visibility = require "packages.qiao.pkg.qiao_mode.rules.card_visibility"
 local LimitedUses = require "packages.qiao.pkg.qiao_mode.rules.limited_skill_uses"
 local Sources = require "packages.qiao.pkg.qiao_mode.rules.skill_sources"
 local Bian = require "packages.qiao.pkg.qiao_generals.util.bian_common"
+local Selection = require "packages.qiao.pkg.qiao_mode.rules.trigger_selection"
 
 local skill = fk.CreateSkill { name = "qiao__bian_rules" }
 
@@ -19,20 +20,6 @@ local XIONGSUAN_TAG = "qiao_qun022a_xiongsuan_pending"
 
 local function inQiao(room)
   return room ~= nil and type(room.getSettings) == "function" and Modes.inRoom(room)
-end
-
--- 所有座位按同一规则记录，暗置、换将或中途获得蒺藜均能显示完整的回合计数。
-local SkillStatus = require "packages.qiao.pkg.qiao_mode.skill_status"
-for _, event in ipairs({ fk.CardUsing, fk.CardResponding }) do
-  skill:addEffect(event, {
-    can_refresh = function(self, event, target, player, data)
-      return target == player and inQiao(player.room)
-        and player.room.logic:getCurrentEvent():findParent(GameEvent.Turn, true) ~= nil
-    end,
-    on_refresh = function(self, event, target, player, data)
-      player.room:addPlayerMark(player, SkillStatus.jiliCount, 1)
-    end,
-  })
 end
 
 local function isSlash(card)
@@ -68,7 +55,7 @@ skill:addEffect(fk.PreCardUse, {
   end,
 })
 
-skill:addEffect(fk.EventPhaseEnd, {
+Selection.addNamedTrigger(skill, fk.EventPhaseEnd, "除奸：结算伤害", {
   global = true,
   is_delay_effect = true,
   mute = true,
@@ -132,7 +119,7 @@ skill:addEffect("maxcards", {
   end,
 })
 
-skill:addEffect(fk.EventPhaseEnd, {
+Selection.addNamedTrigger(skill, fk.EventPhaseEnd, "约俭：摸一张牌", {
   global = true,
   is_delay_effect = true,
   mute = true,
@@ -191,7 +178,7 @@ local function usedLimitedSkills(target)
   return choices
 end
 
-skill:addEffect(fk.TurnEnd, {
+Selection.addNamedTrigger(skill, fk.TurnEnd, "凶算：复原限定技", {
   global = true,
   is_delay_effect = true,
   mute = true,
