@@ -12,7 +12,10 @@ local Exchange = require "packages.qiao.pkg.qiao_mode.rules.general_exchange"
 local Shi = require "packages.qiao.pkg.qiao_bingqing.shi"
 local Wu = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_wu"
 local Slash = require "packages.qiao.pkg.qiao_mode.ai.slash_supply"
+local SlashDefense = require "packages.qiao.pkg.qiao_mode.ai.slash_defense"
+local ViewAs = require "packages.qiao.pkg.qiao_mode.ai.view_as"
 local Edict = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_han"
+local ActiveSkillLimits = require "packages.qiao.pkg.qiao_mode.rules.active_skill_limits"
 
 local M = {}
 local slash, collateral = "qiao__slash", "qiao__collateral"
@@ -70,7 +73,7 @@ local function hostileSlash(ai, from, to)
     and table.contains(CardTargets.effectCandidates(ai.room, from, card, CardTargets.bypassDistance()), to)
 end
 
-local function bestCollateralVictim(ai, to, targets)
+local function bestCollateralVictim(ai, targets)
   return Cards.bestCandidate(ai, targets, function(victim)
     if ai:isEnemy(victim) then return ai:hostileScore(victim, 10 - victim.hp) end
   end)
@@ -323,15 +326,17 @@ function M.choice(ai, name, choices, fields)
     return "qiao_xizhen_ban"
   end
   if key == "#qiao_duduan" then
-    if table.contains(choices, "jink") then
-      local hit = Damage.effect(ai, player)
-      if hit and Damage.acceptIncoming(ai, hit, 0) then return "jink" end
-      return "Cancel"
-    end
     local frame = Requests.context(ai, name)
-    if frame and frame.data and not frame.data.eventData
-      and not table.find(player:getCardIds("h"), function(id) return Fk:getCardById(id).trueName == "slash" end) then return "slash" end
-    return "Cancel"
+    if not frame or Income.unknown(ai, player) <= 0 then return "Cancel" end
+    local hit = Damage.effect(ai, player)
+    return table.find({ "jink", "slash" }, function(cardName)
+      if not table.contains(choices, cardName) then return false end
+      if cardName == "jink" and hit and hit.card and hit.from then
+        if Damage.acceptIncoming(ai, hit, 0) then return true end
+        if SlashDefense.jinkArmor(hit.from, hit.card, player, hit) then return false end
+      end
+      return not ViewAs.canAnswer(ai, cardName, frame.event)
+    end) or "Cancel"
   end
   if key == "#qiao__wei044_prompt" then
     local context = Requests.context(ai, name)
@@ -388,12 +393,10 @@ end
 local play = {}
 
 function M.consumeEdict(ai)
-  local skill = Fk.skills[Edict.CONSUME]
   -- The dashboard omits the skill. Its mark submits this standard reply.
-  if ai.player:hasSkill(Edict.CONSUME) and skill:isEffectable(ai.player) and skill:canUse(ai.player)
-    and ai.player:usedSkillTimes(Edict.CONSUME, Player.HistoryPhase) == 0 then
-    return { card = { skill = Edict.CONSUME, subcards = {} }, targets = {} }
-  end
+  if not ai.player:hasSkill(Edict.CONSUME) then return end
+  local reply = { card = { skill = Edict.CONSUME, subcards = {} }, targets = {} }
+  if ActiveSkillLimits.validReply(ai.room, ai.player, reply) then return reply end
 end
 
 play[Edict.BANNER] = function(ai)
