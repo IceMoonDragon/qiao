@@ -39,6 +39,20 @@ local function kingdomOf(player)
   return kingdom
 end
 
+local function entryKingdom(room, player, name, options)
+  local entry = Guest.factionsOf(room, name)
+  if not entry then return nil end
+  local kingdom = kingdomOf(player)
+  if (not options.kingdoms or table.contains(options.kingdoms, kingdom))
+    and table.contains(entry.kingdoms, kingdom) then return kingdom end
+  for _, kingdoms in ipairs({ options.kingdoms or {}, options.extra_kingdoms or {} }) do
+    for _, allowed in ipairs(kingdoms) do
+      if table.contains(entry.kingdoms, allowed) then return allowed end
+    end
+  end
+  return entry.kingdoms[1]
+end
+
 local function positionName(player, isDeputy)
   if isDeputy then
     if player.deputyGeneral ~= "anjiang" and player.deputyGeneral ~= "" then return player.deputyGeneral end
@@ -113,8 +127,8 @@ local function chooseCandidate(room, player, isDeputy, shown, options)
   local guestIllustrations = Guest.replacementEnabled(room)
   local guestFactions, commanderDetails = {}, {}
   for _, name in ipairs(shown) do
-    if guestIllustrations and Guest.isGuest(room, name) then
-      guestFactions[name] = Guest.displayFactions(name, Guest.factionsOf(room, name))
+    if guestIllustrations then
+      guestFactions[name] = Guest.displayFactions(Guest.factionsOf(room, name))
     end
     local spec = Commander.commanders[name]
     if spec then
@@ -169,23 +183,25 @@ function M.changeTo(room, player, isDeputy, chosen, options)
   if Versions.is_lord(chosen) or Exchange.isLordGeneral(chosen) then return false, "restricted_lord" end
   if Exchange.isLordPosition(player, isDeputy) then return false, "restricted_lord" end
   if Wei.isPositionRestricted(room, player, isDeputy) then return false, "restricted" end
+  local oldName = positionName(player, isDeputy)
+  if options.require_general_card and (oldName == nil or oldName == "" or Exchange.isSoldier(oldName)) then
+    return false, "not_general_card"
+  end
+  local kingdom = entryKingdom(room, player, chosen, options)
   local entry = Guest.factionsOf(room, chosen)
-  local kingdom = kingdomOf(player)
-  if entry and entry.guest and not table.contains(entry.kingdoms, kingdom) then
+  if entry and entry.source == "mixed" and not table.contains(entry.kingdoms, kingdomOf(player)) then
     local choices = table.filter(entry.kingdoms, function(k)
       return options.any_kingdom or (not options.kingdoms and not options.extra_kingdoms)
         or table.contains(options.kingdoms or {}, k) or table.contains(options.extra_kingdoms or {}, k)
     end)
     if #choices == 0 then choices = entry.kingdoms end
-    kingdom = choices[1]
-    if entry.source == "mixed" and #choices > 1 then
+    if #choices > 1 then
       kingdom = room:askToChoice(player, { choices = choices, skill_name = options.skill_name or "changeDeputy",
         prompt = "#qiao_change-entry-kingdom" })
+      if player.dead or player:isRemoved() or positionName(player, isDeputy) ~= oldName then
+        return false, "position_changed"
+      end
     end
-  end
-  local oldName = positionName(player, isDeputy)
-  if options.require_general_card and (oldName == nil or oldName == "" or Exchange.isSoldier(oldName)) then
-    return false, "not_general_card"
   end
   local mark = isDeputy and "__heg_deputy" or "__heg_general"
   if options.hidden then
