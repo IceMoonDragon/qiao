@@ -53,18 +53,18 @@ function Testqiao_smoke:testRegisteredGeneralPacks()
   }
   lu.assertEquals(#visible, #expected)
   for i, name in ipairs(expected) do lu.assertEquals(visible[i], name) end
-  for _, name in ipairs({ "qiao_zongheng" }) do
-    local pack = assert(Fk.packages[name], "missing empty pack " .. name)
+  for _, name in ipairs({ "qiao_buchen", "qiao_zongheng" }) do
+    local pack = assert(Fk.packages[name], "missing general pack " .. name)
     lu.assertEquals(pack.type, Package.GeneralPack)
     lu.assertEquals(pack.extensionName, "qiao")
     lu.assertTrue(table.contains(pack.game_modes_whitelist, "qiao_heg_mode"))
-    lu.assertEquals(#pack.generals, 0)
     lu.assertEquals(#pack.cards, 0)
     lu.assertTrue(table.contains(Fk.package_names, name))
     lu.assertTrue(table.contains(listed, name))
     lu.assertTrue(table.contains(group, name))
-    lu.assertEquals(#ClientUtil:getGenerals(name), 0)
+    lu.assertEquals(#ClientUtil:getGenerals(name), #pack.generals)
   end
+  lu.assertEquals(#ClientUtil:getGenerals("qiao_zongheng"), 12)
   lu.assertTrue(table.contains(ClientUtil:getGenerals("qiao_buchen"), "qiao_heg__wuhan030"))
   local bingqing = assert(Fk.packages.qiao_bingqing)
   lu.assertEquals(bingqing.type, Package.GeneralPack)
