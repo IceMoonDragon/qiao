@@ -185,9 +185,6 @@ function M.create(base, name)
       room:setBanner("qiao_kingdom_limit", config.limit)
       room:setTag("qiao_candidate_kingdoms", config.candidates)
       room:setTag("qiao_kingdom_limit", config.limit)
-      local wildNames = table.filter(room.general_pile, function(name)
-        return getGeneral(name).kingdom == "wild"
-      end)
       -- The shared version plan owns the wild cap, the four-player replacement
       -- rule and loyalty-version faction filtering. Guest factions resolve on
       -- top of its kept list.
@@ -213,12 +210,19 @@ function M.create(base, name)
       end
       room:setBanner("all_kingdoms", plan.allowed)
       room:setBanner("qiao_banned_kingdoms", plan.banned)
-      local built = Pool.resolve(room, plan, { wildNames = wildNames, getGeneral = getGeneral })
+      local built = Pool.resolve(room, plan)
       Pool.apply(room, built)
       -- Also hide banned/excluded generals from same-name conversion and later random general requests.
       room:setTag("qiao_excluded_generals", built.excluded)
+      local wildBanned = plan.wild_banned
+      room:setBanner("qiao_wild_generals_banned", wildBanned)
       local translated = function(list) return table.concat(table.map(list, function(k) return Fk:translate(k) end), "/") end
-      room:sendLog { type = "#QiaoFactionBan", arg = translated(plan.banned), arg2 = translated(plan.allowed) }
+      local bannedLabel = #plan.banned > 0 and translated(plan.banned) or "无"
+      room:sendLog {
+        type = wildBanned and "#QiaoFactionBanNoWild" or "#QiaoFactionBan",
+        arg = bannedLabel,
+        arg2 = translated(plan.allowed),
+      }
       local lord = room:getLord()
       room:setCurrent(lord)
       lord.role = "hidden"
@@ -311,17 +315,19 @@ function M.create(base, name)
         room:setPlayerProperty(first, "hp", adjusted.hp)
       end
     end
-    if locked then
-      function logic:attachSkillToPlayers()
-        parent.attachSkillToPlayers(self)
-        local room = self.room
-        if Locked.isLandlord(room) then
-          local landlord = room.players[1]
-          if room:getSettings(Locked.skillsKey) ~= false then
-            room:handleAddLoseSkills(landlord, { "m_feiyang", "m_bahu" }, nil, false)
-          end
-          if room:getSettings(Locked.wildMarkKey) == true then Heg.addHegMark(landlord, "wild") end
+    function logic:attachSkillToPlayers()
+      parent.attachSkillToPlayers(self)
+      local room = self.room
+      -- 等候室收到 StartGame 后才创建技能栏。随武将技能发送，首局和续局都能收到合纵。
+      for _, player in ipairs(room.players) do
+        player:addFakeSkill("qiao__alliance")
+      end
+      if locked and Locked.isLandlord(room) then
+        local landlord = room.players[1]
+        if room:getSettings(Locked.skillsKey) ~= false then
+          room:handleAddLoseSkills(landlord, { "m_feiyang", "m_bahu" }, nil, false)
         end
+        if room:getSettings(Locked.wildMarkKey) == true then Heg.addHegMark(landlord, "wild") end
       end
     end
     -- 长驱需要的“本回合实际伤害目标”由模式级全局记录器提供，必须在第一个事件
@@ -335,6 +341,7 @@ function M.create(base, name)
         return { player.id, native:getScreenName(), native:getAvatar(), false, native:getTotalGameTime() }
       end))
       require("packages.qiao.pkg.qiao_mode.ai").install(self.room)
+      room:addRequestHandler("AskForResponseCard", require "packages.qiao.pkg.qiao_mode.response_card")
       if collection then
         local settings = self.room.settings
         settings._mode = settings._mode or {}
@@ -365,6 +372,8 @@ function M.create(base, name)
       self.room:addSkill("qiao__zongheng_rule")
       self.room:addSkill("#qiao_initial_prelight")
       self.room:addSkill("#qiao_minsi_display")
+      require("packages.qiao.pkg.qiao_buchen.card_marks").install(self.room)
+      self.room:addSkill("#qiao_buchen_card_marks")
       self.room:addSkill("qiao__shu_lieyong_bonus")
       self.room:addSkill("qiao__shu_state_rule")
       self.room:addSkill("qiao__shu_savage_rule")
@@ -406,9 +415,6 @@ function M.create(base, name)
         self.skill_table[event] = table.filter(self.skill_table[event] or {}, function(skill)
           return skill:getSkeleton().name ~= "heg_rule"
         end)
-      end
-      for _, player in ipairs(self.room.players) do
-        player:addFakeSkill("qiao__alliance")
       end
       -- 晋将公开用牌历史：仅汉晋模式安装，供武库及客户端公开读取。
       local JinHistory = Fk.skills["#qiao_zhen_shi_jin_history"]

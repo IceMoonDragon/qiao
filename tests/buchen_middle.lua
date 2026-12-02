@@ -300,7 +300,6 @@ end
 function Testqiao_buchen_middle:testJianjiRemovesOverlappingMultifactionRecommendations()
   play("wei041",function(room,p,other)
     local Guest=require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
-    local Change=require "packages.qiao.pkg.qiao_mode.rules.general_change"
     local names={"qiao_heg__shuwu081","qiao_heg__shuqun038","qiao_heg__qunwu254"}
     room.general_pile=table.simpleClone(names)
     for _,name in ipairs(names) do table.removeOne(room.disabled_generals,name) end
@@ -310,11 +309,15 @@ function Testqiao_buchen_middle:testJianjiRemovesOverlappingMultifactionRecommen
       [names[3]]=Guest.resolve(names[3],{"shu","qun","wu"}),
     })
     local n=p:getHandcardNum()
-    local choose=Change.chooseGeneral
-    Change.chooseGeneral=function() return names[2] end
-    local ok,err=pcall(room.damage,room,{from=other,to=p,damage=1})
-    Change.chooseGeneral=choose
-    if not ok then error(err,0) end
+    local prompt
+    T.withSkillRequests(room, "qiao__skill_wei041_1", {
+      askToCustomDialog = function(_, _, params)
+        prompt = Fk:translate(params.component.prop.prompt)
+        return { general = names[2] }
+      end,
+    }, function() room:damage { from = other, to = p, damage = 1 } end)
+    lu.assertStrContains(prompt, "荐极：选择被保留的武将牌")
+    lu.assertStrContains(prompt, "每移去一张你摸一张牌")
     lu.assertEquals(p:getTableMark("@qiao_buchen_jian"),{names[2]})
     lu.assertEquals(p:getHandcardNum(),n+2)
     lu.assertEquals(#room.general_pile,0)
@@ -455,6 +458,51 @@ function Testqiao_buchen_middle:testJiezhaoCanSupportOwnTrickWithBasicCardOnTop(
     lu.assertEquals(paid.player,p.id)
     lu.assertEquals(room.draw_pile[1],basic.id)
     lu.assertEquals(room:getCardArea(basic.id),Card.DrawPile)
+  end)
+end
+
+function Testqiao_buchen_middle:testJianStatusShowsCountAndPopupListAcrossUpdates()
+  play("wei041", function(room, p)
+    local client_room = __dofile("../../../tests/support/client_room.lua")
+    local QiaoClient = require "packages.qiao.pkg.qiao_mode.client"
+    local SkillStatus = require "packages.qiao.pkg.qiao_mode.skill_status"
+    local J = require "packages.qiao.pkg.qiao_buchen.middle.recommendations"
+    lu.assertTrue(SkillStatus.watches(J.mark))
+
+    local g1, g2, g3 = "qiao_heg__wei001", "qiao_heg__shu001", "qiao_heg__wu001"
+    room:setPlayerMark(p, J.mark, { g1, g2, g3 })
+
+    local function checkStates(expectedValue, expectedNames)
+      client_room.run(room, function(clients)
+        local client = QiaoClient:new(ClientInstance.client)
+        client.players = clients
+        local savedSelf = Self
+        Self = clients[2]
+        local ok, err = pcall(function()
+          local entry = table.find(client:skillStates(p.id), function(s) return s.id == J.mark end)
+          if expectedValue == nil then
+            lu.assertNil(entry)
+          else
+            lu.assertNotNil(entry)
+            lu.assertEquals(entry.title, "荐")
+            lu.assertEquals(entry.value, expectedValue)
+            lu.assertEquals(entry.qml, {
+              uri = "LunarLtk.Pages.InfoPopups",
+              name = "ViewGeneralPile",
+              prop = { name = J.mark, cardNames = expectedNames },
+            })
+          end
+        end)
+        Self = savedSelf
+        if not ok then error(err, 0) end
+      end)
+    end
+
+    checkStates("3", { g1, g2, g3 })
+    room:removeTableMark(p, J.mark, g2)
+    checkStates("2", { g1, g3 })
+    room:setPlayerMark(p, J.mark, 0)
+    checkStates(nil, nil)
   end)
 end
 

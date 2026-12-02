@@ -3,10 +3,11 @@ skill.qiaoImplemented = true
 local H = require "packages.hegemony.util"
 local function targets(p)
   return table.filter(Fk:currentRoom().alive_players, function(to)
-    return to ~= p and H.compareKingdomWith(p, to, true) and p:inMyAttackRange(to)
+    return not H.compareKingdomWith(p, to) and p:inMyAttackRange(to)
   end)
 end
 skill:addEffect("active", {
+  prompt = "#qiao_duwu-activate",
   card_num = 0, target_num = 0, card_filter = Util.FalseFunc,
   can_use = function(self, p) return p:usedSkillTimes(skill.name, Player.HistoryGame) == 0 and #targets(p) > 0 end,
   on_use = function(self, room, effect)

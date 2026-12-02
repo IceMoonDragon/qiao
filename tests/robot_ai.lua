@@ -4051,6 +4051,39 @@ function Testqiao_robot_ai:testEquipmentBloodSeaPaysWithCheapSpadeAndUsesWine()
   end)
 end
 
+local function saveWithEquippedSpade(selfResponse)
+  scenario(function(room, owner, _, ally)
+    local helper = selfResponse and owner or ally
+    owner.serverplayer:setState(fk.Player_Robot)
+    ally.serverplayer:setState(fk.Player_Robot)
+    room:throwCard(ally:getCardIds("h"), "test", ally, ally)
+    local pot = give(room, owner, "qiao__xuehai_mowangzun", 2, Card.Club)
+    local spade = give(room, helper, "qiao__chixiao_sword", 6, Card.Spade)
+    room:moveCardTo(pot, Card.PlayerEquip, owner, fk.ReasonPut)
+    room:moveCardTo(spade, Card.PlayerEquip, helper, fk.ReasonPut)
+    room:setPlayerProperty(owner, "hp", 0)
+    room:setPlayerProperty(owner, "dying", true)
+    local use = room:askToUseCard(owner, {
+      skill_name = "peach", pattern = "peach,analeptic", prompt = "#AskForPeachesSelf",
+      extra_data = { analepticRecover = true, fix_targets = { owner.id }, bypass_times = true },
+    })
+    lu.assertNotNil(use)
+    lu.assertIs(use.from, owner)
+    lu.assertEquals(use.card.trueName, "analeptic")
+    room:useCard(use)
+    lu.assertEquals(room:getCardArea(spade.id), Card.DiscardPile)
+    lu.assertEquals(owner.hp, 1)
+  end)
+end
+
+function Testqiao_robot_ai:testBloodSeaSavesWithOwnEquippedSpade()
+  saveWithEquippedSpade(true)
+end
+
+function Testqiao_robot_ai:testBloodSeaSavesWithAllysEquippedSpade()
+  saveWithEquippedSpade(false)
+end
+
 function Testqiao_robot_ai:testEquipmentChixiaoPaysOnlyWhenItCanStillDodge()
   scenario(function(room, player, enemy)
     local sword = give(room, player, "qiao__chixiao_sword")
@@ -4123,6 +4156,93 @@ function Testqiao_robot_ai:testEquipmentJadeSealInvestigatesAnEnemy()
     room.logic:trigger(fk.EventPhaseStart, player, { phase = Player.Play })
     room.useCard = useCard
     lu.assertIs(investigated, enemy)
+  end)
+end
+
+function Testqiao_robot_ai:testLingjuJieyuanAndWuYanPingjiangRobotDecisions()
+  -- 136 灵雎〖竭缘〗：切至底部主动选牌入口后，人机仍能正常增伤与减伤防死
+  scenario(function(room, lingju, enemy)
+    skillTest.installDualGenerals(room, lingju, {
+      main = "qiao_heg__han024", deputy = "qiao_test__han_2", kingdom = "han", hp = 2,
+    })
+    lingju.serverplayer:setState(fk.Player_Robot)
+    lingju:throwAllCards("he")
+    enemy.hp = 3
+    local cheapRed = give(room, lingju, "qiao__lightning", 5, Card.Heart)
+    room:damage { from = lingju, to = enemy, damage = 1, skillName = "test" }
+    lu.assertEquals(enemy.hp, 1, "人机灵雎应能弃低价值红牌令对敌伤害+1")
+    lu.assertEquals(room:getCardArea(cheapRed.id), Card.DiscardPile)
+
+    lingju.hp = 1
+    enemy.hp = 2
+    local redEquip = give(room, lingju, "qiao__chitu", 5, Card.Heart)
+    room:moveCardTo(redEquip, Card.PlayerEquip, lingju, fk.ReasonPut)
+    room:damage { from = enemy, to = lingju, damage = 1, skillName = "test" }
+    lu.assertEquals(lingju.hp, 1, "人机灵雎濒危时应能弃装备区红牌令所受伤害-1防止伤害")
+    lu.assertEquals(room:getCardArea(redEquip.id), Card.DiscardPile)
+  end)
+
+  -- 167 吾彦〖屏江〗：同势力队友/自身受致命伤必救、普通伤弃低价值牌防伤、仅剩高价值桃时对非致命1伤合理保留、已横置或无牌不触发、暗置自身救命亮将
+  scenario(function(room, wuyan, enemy, ally)
+    skillTest.installDualGenerals(room, wuyan, {
+      main = "qiao_heg__wujin080", deputy = "qiao_test__wu_2", kingdom = "wu", hp = 4,
+    })
+    room:setPlayerProperty(ally, "kingdom", "wu")
+    wuyan.serverplayer:setState(fk.Player_Robot)
+    wuyan:throwAllCards("he")
+
+    -- 1. 队友受致命伤（hp=1，受到1伤）：即使手里只有【桃】也立即发动〖屏江〗防止伤害，无需进濒死
+    ally.hp = 1
+    ally:setChainState(false)
+    local solePeach = give(room, wuyan, "qiao__peach", 3, Card.Heart)
+    room:damage { from = enemy, to = ally, damage = 1, skillName = "test" }
+    lu.assertEquals(ally.hp, 1, "队友受致命伤时人机吾彦应发动〖屏江〗防止伤害")
+    lu.assertTrue(ally.chained)
+    lu.assertEquals(room:getCardArea(solePeach.id), Card.DiscardPile)
+
+    -- 2. 队友已横置：无法发动〖屏江〗
+    give(room, wuyan, "qiao__lightning", 2, Card.Spade)
+    ally.hp = 2
+    room:damage { from = enemy, to = ally, damage = 1, skillName = "test" }
+    lu.assertEquals(ally.hp, 1, "目标已横置时〖屏江〗不应触发")
+
+    -- 3. 队友未横置，受普通 1 点伤害（hp=3）：有低价值牌时发动并防止伤害
+    ally:setChainState(false)
+    ally.hp = 3
+    wuyan:throwAllCards("he")
+    local cheap = give(room, wuyan, "qiao__lightning", 2, Card.Spade)
+    local keepPeach = give(room, wuyan, "qiao__peach", 4, Card.Heart)
+    room:damage { from = enemy, to = ally, damage = 1, skillName = "test" }
+    lu.assertEquals(ally.hp, 3, "有低价值牌时人机吾彦应对普通伤害发动〖屏江〗")
+    lu.assertTrue(ally.chained)
+    lu.assertEquals(room:getCardArea(cheap.id), Card.DiscardPile)
+    lu.assertEquals(wuyan:getCardIds("h"), { keepPeach.id }, "应优先弃置低价值牌并保留【桃】")
+
+    -- 4. 队友健康（hp=3）受非致命 1 点伤害且吾彦仅剩高价值【桃】：合理放弃不乱拆【桃】
+    ally:setChainState(false)
+    room:damage { from = enemy, to = ally, damage = 1, skillName = "test" }
+    lu.assertEquals(ally.hp, 2, "仅剩高价值【桃】面对健康队友非致命1伤时应合理放弃")
+    lu.assertFalse(ally.chained)
+    lu.assertEquals(wuyan:getCardIds("h"), { keepPeach.id })
+
+    -- 5. 吾彦无牌可弃：不触发
+    wuyan:throwAllCards("he")
+    ally.hp = 1
+    ally:setChainState(false)
+    ally:throwAllCards("he")
+    room:damage { from = enemy, to = ally, damage = 1, skillName = "test" }
+    lu.assertTrue(ally.dead or ally.hp <= 0)
+
+    -- 6. 暗置人机吾彦本人受到致命伤害：自动亮将发动〖屏江〗自救
+    hideRobotDeputy(room, wuyan, "qiao_heg__wujin080", "wu")
+    wuyan:throwAllCards("he")
+    give(room, wuyan, "qiao__slash", 6, Card.Club)
+    wuyan.hp = 1
+    wuyan:setChainState(false)
+    room:damage { from = enemy, to = wuyan, damage = 1, skillName = "test" }
+    lu.assertEquals(wuyan.deputyGeneral, "qiao_heg__wujin080", "暗置人机吾彦受致命伤应亮将发动〖屏江〗")
+    lu.assertEquals(wuyan.hp, 1)
+    lu.assertTrue(wuyan.chained)
   end)
 end
 
