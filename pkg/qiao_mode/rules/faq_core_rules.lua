@@ -21,6 +21,11 @@ M.seatLuckCard = "qiao_late_seat_luck_card"
 
 local revealWasUnknownDepth = setmetatable({}, { __mode = "k" })
 
+function M.revealingUnknown(player)
+  local stack = revealWasUnknownDepth[player]
+  return stack ~= nil and stack[#stack] == true
+end
+
 local function isUnknown(kingdom)
   return kingdom == nil or kingdom == "" or kingdom == "unknown"
 end
@@ -77,6 +82,11 @@ local function installYinyangCap()
   local original = H.addHegMark
   H.addHegMark = function(player, markName, number)
     local room = player and player.room
+    if markName == "companion" and (number or 1) > 0 and Modes.inRoom(room) then
+      original(player, markName, number)
+      if player:getMark("@!!companion") > 0 then player.tag.qiao_fa_companion_received = true end
+      return
+    end
     if not Modes.inRoom(room) or markName ~= "yinyangfish" then
       return original(player, markName, number)
     end
@@ -304,8 +314,8 @@ local function installVanguardTargets()
   wild.refresh_interaction = function(self, player, cards, targets, ...)
     local choices = refresh(self, player, cards, targets, ...)
     local room = Fk:currentRoom()
-    if Modes.inRoom(room) and not Fk.currentResponsePattern and #targets == 0
-      and not table.contains(choices, "wild_vanguard") and not hasVanguardTarget(room, player) then
+    -- 9527 的出牌窗口允许先看见野心家的先驱选项，再选择要观看的角色。
+    if Modes.inRoom(room) and not Fk.currentResponsePattern and not table.contains(choices, "wild_vanguard") then
       table.insert(choices, "wild_vanguard")
     end
     return choices

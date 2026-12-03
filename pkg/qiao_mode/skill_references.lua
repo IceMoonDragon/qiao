@@ -17,7 +17,6 @@ local terms = {
   ["野心家"] = { key = ":@!!wild" },
   ["创"] = { text = "因“不屈”置于武将牌上的牌。每种花色保留一张，同花色的其余“创”按“不屈”的效果移去。" },
   ["合"] = { text = "带有此标记的牌可用于“合纵”。", bare = false },
-  ["君主大旗"] = { text = "由对应君主技能获得。点击下列大旗名称可查看各自的说明：霸者求贤状、六师率义旗、缘江烽火图、黄巾天兵符、诸王敕封册。", bare = true },
   ["烽火"] = { text = "以“缘江烽火图”置于旗上的牌，称为“烽火”。旗上的烽火可用于执行该旗的效果。", bare = true },
   ["应变"] = { text = "一张牌可以有一个或多个“条件→效果”条目。使用此牌时逐项检查条件，满足时执行对应效果。", bare = true },
   ["应变牌"] = { text = "具有明确应变条件和应变效果的牌。应变是否实际触发另按每个条目的条件判断。", bare = true },
@@ -27,7 +26,7 @@ local terms = {
   ["空巢"] = { text = "应变条件。使用者没有手牌。", bare = true },
   ["孤军"] = { text = "应变条件。使用者已确定势力，且该势力只有其一名存活角色。", bare = true },
   ["统领能力"] = { key = ":qiao_commander_ability", bare = true },
-  ["翼从"] = { text = "拥有专属技能的士兵牌。每份翼从提供一份独立来源，同名翼从分别计算。", bare = true },
+  ["翼从"] = { text = "统领明置时，其势力的白板士兵转为翼从。此后该势力获得白板士兵时，由持有者从可得兵种中选择。统领暗置、被移除或持有者死亡后，该势力保留兵种；明置的统领改变势力时，其翼从效果迁入新势力。普通翼从可重复取得，每张偏将每局全场只能取得一次。", bare = true },
   ["翼从效果"] = { text = "统领明置或变更势力时，其所在势力已有的普通士兵转为翼从。此后该势力出现普通士兵时也进行转换。持有者从本势力可得兵种中选择。", bare = true },
   ["阵法技"] = { text = "与队列或围攻关系有关的技能。明置带有阵法技的武将牌后，可以按该技能对应的关系发起阵法召唤。", bare = true },
   ["队列"] = { text = "由至少两名座次连续且势力相同的存活角色组成。", bare = true },
@@ -140,7 +139,9 @@ function M.catalog()
           id = id, title = title, variant = translated(general.prefix or ""),
           page = Commander.isRetinue(id) and "retinue" or "general", bare = true,
           lord = Versions.lord_version(id),
-          commander = commander and Commander.describeSource(id, commander.retinues),
+          limitedRetinue = Commander.isLimitedRetinue(id) or nil,
+          commander = commander and { card = Fk:translate(commander.card), label = commander.card_text,
+            retinues = commander.retinues, limited = commander.limited },
         }
       end
     end
@@ -174,6 +175,22 @@ function M.catalog()
       }
     end
   end
+  -- 发包的大旗由君主技直接实现，旗本身仍须能从技能原文打开。
+  local flagTitles = {}
+  for id in pairs(Flags.flags) do
+    local title, description = translated(id), translated(":" .. id)
+    if title and description then
+      flagTitles[#flagTitles + 1] = title
+      if not Fk.skill_skels[id] then
+        skills[#skills + 1] = { id = id, title = title, description = description, page = "banner", bare = true }
+      end
+    end
+  end
+  table.sort(flagTitles)
+  skills[#skills + 1] = addAliases {
+    id = "君主大旗", title = "君主大旗", term = true, bare = true,
+    description = "由对应君主技能获得。点击旗名可查看说明：" .. table.concat(flagTitles, "、") .. "。",
+  }
   for id, card in pairs(Fk.all_card_types) do
     local title, description = translated(id), translated(":" .. id)
     if title and description then

@@ -66,16 +66,8 @@ skill:addEffect(fk.TurnEnd, {
   end,
 })
 
--- 野心家效忠只在自己的准备阶段（Player.Start）询问。
-skill:addEffect(fk.EventPhaseStart, {
-  priority = 100,
-  can_trigger = function(self, event, target, player, data)
-    return target == player and data.phase == Player.Start
-  end,
-  on_trigger = function(self, event, target, player, data)
-    A.on_preparation(player.room, player)
-  end,
-})
+-- 野心家效忠与明置武将牌共用 TurnStart 的同一询问，避免准备阶段
+-- 单独弹出效忠选项而暴露暗将身份。入口见 A.on_turn_start。
 
 -- 10 人局第 5 人起超员转野：先于 ensure_wild_role（priority 1000）与上游 heg_rule
 -- （priority 0）修正 kingdom，使随后的 ensure_wild_role 顺带把私有 role 归一为 wild。
@@ -110,7 +102,30 @@ skill:addEffect(fk.BeforeGameOverJudge, {
     return target == player
   end,
   on_trigger = function(self, event, target, player, data)
-    A.on_before_game_over(player.room, player)
+    A.on_before_game_over(player.room, player, data)
+  end,
+})
+
+-- 埋葬时的死亡奖惩完成后、Deathed 前处理失去蜀君引出的逐人选择。
+skill:addEffect(fk.BuryVictim, {
+  priority = -1,
+  can_trigger = function(self, event, target, player, data) return target == player and data.qiaoKeepShu ~= nil end,
+  on_trigger = function(self, event, target, player, data)
+    local plan = data.qiaoKeepShu
+    data.qiaoKeepShu = nil
+    A.convert_to_wild(player.room, player, plan.kingdom, plan.country, true)
+    local killer = data.killer
+    if plan.country and not data.qiao_fenshi_rewarded and killer and killer:hasShownSkill("qiao__skill_em_am_wei002_jin009_1")
+      and not table.find(player.room:getPresentPlayers(), function(p) return p.kingdom == plan.kingdom end) then
+      data.qiao_fenshi_rewarded = true
+      require("packages.qiao.pkg.qiao_bingqing.fa_simayi").grantSpoils(player.room, killer, plan.kingdom)
+    end
+    local pending = (player.room:getTag("qiao_pending_shu_conversion") or 1) - 1
+    player.room:setTag("qiao_pending_shu_conversion", pending > 0 and pending or nil)
+    if pending == 0 and player.rest <= 0 and not player.room:getTag("SkipGameRule") then
+      local winner = player.room:getGameMode():getWinner(player)
+      if winner ~= "" then player.room:gameOver(winner) end
+    end
   end,
 })
 
