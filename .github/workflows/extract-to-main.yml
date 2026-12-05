@@ -1,0 +1,90 @@
+name: Extract selected content to default branch
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_call: {}
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  DEFAULT_BRANCH: main
+  WORK_BRANCH: dev
+  EXPORT_PATHS: |
+    /audio/**
+    /i18n/**
+    /image/**
+    /pkg/**
+    /qml/**
+    *.lua
+    /LICENSE
+    /README.md
+  PRESERVED_PATHS: |
+    /.github/workflows/*.yml
+    /.gitignore
+
+concurrency:
+  group: ${{ github.repository }}-extract-to-main
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_DIR: source
+      PUBLISH_DIR: publish
+    steps:
+      - name: Checkout default files to preserve
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+          path: ${{ env.PUBLISH_DIR }}
+          sparse-checkout: ${{ env.PRESERVED_PATHS }}
+          sparse-checkout-cone-mode: false
+      
+      - name: Checkout selected work branch content
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.WORK_BRANCH }}
+          path: ${{ env.SOURCE_DIR }}
+          sparse-checkout: ${{ format('{0}{1}', env.EXPORT_PATHS, env.PRESERVED_PATHS) }}
+          sparse-checkout-cone-mode: false
+
+      - name: Build and stage the published tree
+        run: |
+          set -euo pipefail
+
+          if ! find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name .git -print -quit | grep -q .; then
+            echo "No export patterns matched; refusing to publish an empty tree."
+            exit 1
+          fi
+
+          if ! find "$PUBLISH_DIR" -mindepth 1 -maxdepth 1 ! -name .git -print -quit | grep -q .; then
+            echo "No default preserve patterns matched."
+            exit 1
+          fi
+
+          rsync -a --exclude='/.git' "${SOURCE_DIR}/" "${PUBLISH_DIR}/"
+      
+      - name: Commit only when the published tree changed
+        working-directory: ${{ env.PUBLISH_DIR }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git read-tree --empty
+          git add -A -f --sparse .
+
+          if git diff --cached --quiet; then
+            echo "default already has the desired content; no commit needed."
+            exit 0
+          fi
+
+          git commit -m "chore: publish selected content from ${WORK_BRANCH}"
+          git push --force origin "HEAD:refs/heads/${DEFAULT_BRANCH}"
