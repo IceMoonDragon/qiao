@@ -35,14 +35,14 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     env:
-      SOURCE_DIR: source
+      PRESERVE_DIR: preserve
       PUBLISH_DIR: publish
     steps:
       - name: Checkout default files to preserve
         uses: actions/checkout@v7
         with:
           ref: ${{ env.DEFAULT_BRANCH }}
-          path: ${{ env.PUBLISH_DIR }}
+          path: ${{ env.PRESERVE_DIR }}
           sparse-checkout: ${{ env.PRESERVED_PATHS }}
           sparse-checkout-cone-mode: false
       
@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ env.WORK_BRANCH }}
-          path: ${{ env.SOURCE_DIR }}
+          path: ${{ env.PUBLISH_DIR }}
           sparse-checkout: ${{ format('{0}{1}', env.EXPORT_PATHS, env.PRESERVED_PATHS) }}
           sparse-checkout-cone-mode: false
 
@@ -58,17 +58,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 ! -name .git -print -quit | grep -q .; then
+          if ! find "$PUBLISH_DIR" -mindepth 1 -maxdepth 1 ! -name .git -print -quit | grep -q .; then
             echo "No export patterns matched; refusing to publish an empty tree."
             exit 1
           fi
 
-          if ! find "$PUBLISH_DIR" -mindepth 1 -maxdepth 1 ! -name .git -print -quit | grep -q .; then
+          if ! find "$PRESERVE_DIR" -mindepth 1 -maxdepth 1 ! -name .git -print -quit | grep -q .; then
             echo "No default preserve patterns matched."
             exit 1
           fi
 
-          rsync -a --exclude='/.git' "${SOURCE_DIR}/" "${PUBLISH_DIR}/"
+          rsync -a --ignore-existing --exclude='/.git' "${PRESERVE_DIR}/" "${PUBLISH_DIR}/"
       
       - name: Commit only when the published tree changed
         working-directory: ${{ env.PUBLISH_DIR }}
