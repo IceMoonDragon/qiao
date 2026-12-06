@@ -186,11 +186,12 @@ local function checkKeshouWithCargo(pattern, cargoCount, incoming)
     handler:setup()
     lu.assertTrue(handler:skillButtonValidity(skillName))
     handler:selectSkill(skillName, { selected = true })
+    local items = handler.scene:getAllItems("CardItem")
     for _, id in ipairs({ first, second }) do
-      lu.assertNotNil(handler.scene:getAllItems("CardItem")[id], "恪守应展开可用的辎")
-      lu.assertTrue(handler:cardValidity(id))
-      handler:selectCard(id, { selected = true })
+      lu.assertNotNil(items[id], "恪守应展开可用的辎")
+      if not items[id].selected then handler:update("CardItem", id, "click", { selected = true }) end
     end
+    lu.assertItemsEquals(handler.pendings, { first, second })
     lu.assertTrue(handler:feasible())
     local notify = ClientInstance.notifyUI
     ClientInstance.notifyUI = function(_, command, data)

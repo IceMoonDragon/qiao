@@ -67,6 +67,13 @@ Room {
   property int discardCount: 0
   property bool showSeats: false
 
+  Binding {
+    target: room.agItem
+    property: "visible"
+    when: room.agItem !== null && room.popupItem?.kind === "ag"
+    value: false
+  }
+
   function refreshSeatVisibility() {
     showSeats = !!Lua.ev("ClientInstance:showSelectionSeats()");
   }
@@ -110,6 +117,25 @@ Room {
     const fields = (dataModel.prompt ?? "").split(":");
     return (fields[0] === "#qiao_adaptation_support" || fields[0] === "#qiao_jiezhao-support") && fields[4]
       ? Lua.tr("qiao_condition_zhuzhan") + "→" + Lua.tr(fields[4]) : "";
+  }
+  SelectionHint {
+    id: selectionHint
+    objectName: "qiaoRoomSelectionHint"
+    parent: room.progress.parent
+    width: Math.max(0, room.width - 24)
+    anchors.bottom: room.progress.bottom
+    anchors.bottomMargin: Math.max(room.progress.height, nativeSelectionPrompt.implicitHeight) + 6
+    anchors.horizontalCenter: room.progress.horizontalCenter
+    z: 1
+    visible: room.progress.visible && !room.popupItem && text !== ""
+  }
+  Text {
+    id: nativeSelectionPrompt
+    visible: false
+    text: room.dataModel.promptText
+    textFormat: Text.RichText
+    font.pixelSize: 16
+    font.family: Config.libianName
   }
   Binding {
     target: room.okButton
@@ -727,6 +753,10 @@ Room {
     addCallback("QiaoGuestFactionsChanged", refreshGeneralCardPresentation);
     addCallback("QiaoNewGame", resetLocalKingdomGuesses);
     addCallback("QiaoSelectionFinished", refreshSeatVisibility);
+    addCallback("QiaoSelectionHint", (_, data) => {
+      selectionHint.cards = data[0];
+      selectionHint.targets = data[1];
+    });
     addCallback("QiaoSkillStatusChanged", () => { ++room.skillStatusRevision; });
     addCallback("QiaoPindianStart", () => {
       pindianDisplay.clear();

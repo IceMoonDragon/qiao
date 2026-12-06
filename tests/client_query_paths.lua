@@ -126,6 +126,269 @@ local function withCardWatermarks(server, fn)
   end)
 end
 
+local function targetLabels(player)
+  local tips = LtkUI:getTargetTip(player.id)
+  return table.map(table.filter(type(tips) == "table" and tips or {}, function(tip) return tip.qiaoPreview end),
+    function(tip) return tip.content end)
+end
+
+function Testqiao_client_query_paths:testOrderedSkillRolesFollowSelectedTargetsAndRemainPrivate()
+  local server = room()
+  local player = server.players[1]
+  give(player, "qiao__jink", Card.Spade, 3)
+  withCardWatermarks(server, function(request, _, client)
+    local me, first, second, third = table.unpack(client.players, 1, 4)
+    for _, p in ipairs({ first, second, third }) do p.gender = General.Male end
+    local handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_qun003_1", { selected = true })
+    handler:update("Photo", first.id, "click", { selected = true })
+    handler:update("Photo", second.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_targets, { first.id, second.id })
+    lu.assertEquals(targetLabels(first), { "先出杀" })
+    lu.assertEquals(targetLabels(second), { "后出杀" })
+    lu.assertEquals(targetLabels(third), {})
+    handler:update("Photo", first.id, "click", { selected = false })
+    lu.assertEquals(targetLabels(first), {})
+    lu.assertEquals(targetLabels(second), { "先出杀" })
+    handler:update("Photo", third.id, "click", { selected = true })
+    lu.assertEquals(targetLabels(third), { "后出杀" })
+
+    client.observing = true
+    lu.assertEquals(targetLabels(third), {})
+    client.observing, client.replaying = false, true
+    lu.assertEquals(targetLabels(third), {})
+    client.replaying = false
+
+    handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_han051_1", { selected = true })
+    handler:update("Photo", first.id, "click", { selected = true })
+    lu.assertEquals(targetLabels(first), { "选项一出杀" })
+    lu.assertEquals(targetLabels(second), {})
+    handler:update("Photo", second.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_targets, { first.id, second.id })
+    lu.assertEquals(targetLabels(second), { "选项二出杀" })
+
+    handler:update("Photo", first.id, "click", { selected = false })
+    lu.assertEquals(targetLabels(first), {})
+    lu.assertEquals(targetLabels(second), { "选项一出杀" })
+    handler:update("Photo", me.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_targets, { second.id, me.id })
+    lu.assertEquals(targetLabels(me), { "选项二出杀" })
+
+    handler:_finish()
+    lu.assertEquals(targetLabels(second), {})
+    lu.assertEquals(targetLabels(me), {})
+
+    handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_jin003_2", { selected = true })
+    for _, target in ipairs({ first, second }) do
+      if #handler.selected_targets < 2 and not table.contains(handler.selected_targets, target.id) then
+        handler:update("Photo", target.id, "click", { selected = true })
+      end
+    end
+    lu.assertEquals(#handler.selected_targets, 2)
+    local slashUser, slashVictim = table.unpack(handler.selected_targets)
+    lu.assertEquals(targetLabels(client:getPlayerById(slashUser)), { "使用杀" })
+    lu.assertEquals(targetLabels(client:getPlayerById(slashVictim)), { "被杀" })
+  end)
+end
+
+function Testqiao_client_query_paths:testLuyiSelectedTargetsHaveNoRoleWatermark()
+  local server = room()
+  local me, first, second = table.unpack(server.players, 1, 3)
+  local card = give(me, "qiao__iron_chain", Card.Club, 13)
+  give(first, "qiao__jink", Card.Heart, 2)
+  give(second, "qiao__jink", Card.Heart, 3)
+  withCardWatermarks(server, function(request, _, client)
+    local handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_jinwu055_1", { selected = true })
+    if not table.contains(handler.pendings, card.id) then
+      handler:update("CardItem", card.id, "click", { selected = true })
+    end
+    for _, id in ipairs({ first.id, second.id }) do
+      if not table.contains(handler.selected_targets, id) then
+        handler:update("Photo", id, "click", { selected = true })
+      end
+      lu.assertEquals(targetLabels(client:getPlayerById(id)), {})
+    end
+    lu.assertItemsEquals(handler.selected_targets, { first.id, second.id })
+    lu.assertTrue(handler:feasible())
+  end)
+end
+
+function Testqiao_client_query_paths:testFengxieSelectedTargetsHaveNoRoleWatermark()
+  local server = room()
+  local me, other = table.unpack(server.players, 1, 2)
+  local sword = give(me, "qiao__qinggang_sword", Card.Spade, 6)
+  local weapon = give(other, "qiao__crossbow", Card.Club, 1)
+  run(function()
+    server:moveCardTo(sword, Card.PlayerEquip, me, fk.ReasonPut, "test", nil, true)
+    server:moveCardTo(weapon, Card.PlayerEquip, other, fk.ReasonPut, "test", nil, true)
+  end)
+  withCardWatermarks(server, function(request, _, client)
+    local handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_jin023_1", { selected = true })
+    for _, id in ipairs({ me.id, other.id }) do
+      if not table.contains(handler.selected_targets, id) then
+        handler:update("Photo", id, "click", { selected = true })
+      end
+      lu.assertEquals(targetLabels(client:getPlayerById(id)), {})
+    end
+    lu.assertItemsEquals(handler.selected_targets, { me.id, other.id })
+    lu.assertTrue(handler:feasible())
+  end)
+end
+
+function Testqiao_client_query_paths:testIronChainLeavesBothTargetsForThePlayerToChoose()
+  local server = room()
+  local chain = give(server.players[1], "qiao__iron_chain", Card.Club, 13)
+  withCardWatermarks(server, function(request, _, client)
+    local handler = request("PlayCard")
+    local me, sixth = client.players[1], client.players[6]
+    handler:update("CardItem", chain.id, "click", { selected = true, autoTarget = true })
+    lu.assertEquals(handler.selected_targets, {})
+    lu.assertEquals(handler.change.qiaoSelectionMissing, { 0, 1 })
+    lu.assertFalse(handler:feasible())
+    handler:update("Photo", sixth.id, "click", { selected = true, autoTarget = true })
+    lu.assertEquals(handler.selected_targets, { sixth.id })
+    lu.assertEquals(handler.change.qiaoSelectionMissing, { 0, 0 })
+    lu.assertTrue(handler:feasible())
+    local photos = handler.scene:getAllItems("Photo")
+    lu.assertTrue(photos[me.id].enabled)
+    lu.assertFalse(photos[me.id].selected)
+    handler:update("Photo", me.id, "click", { selected = true, autoTarget = true })
+    lu.assertEquals(handler.selected_targets, { sixth.id, me.id })
+    lu.assertTrue(handler:feasible())
+    lu.assertFalse(photos[client.players[2].id].enabled)
+  end)
+end
+
+function Testqiao_client_query_paths:testDimengUpdatesCardHintWhenTheTargetPairChanges()
+  local server = room()
+  local player = server.players[1]
+  local name = "qiao__skill_wu014_2"
+  run(function() server:handleAddLoseSkills(player, name, nil, false, true) end)
+  local cost
+  for number = 1, 4 do
+    cost = give(player, "qiao__jink", Card.Heart, number)
+  end
+  for index, count in ipairs({ 1, 3, 4, 1 }) do
+    for number = 1, count do
+      give(server.players[index + 1], "qiao__jink", Card.Club, number)
+    end
+  end
+
+  withCardWatermarks(server, function(request, _, client)
+    local handler = request("PlayCard")
+    local first, second, third, equal = table.unpack(client.players, 2, 5)
+    local function select(target, selected)
+      handler:update("Photo", target.id, "click", { selected = selected })
+    end
+    local function missing(cards, targets)
+      lu.assertEquals(handler.change.qiaoSelectionMissing, { cards, targets })
+    end
+    handler:update("SkillButton", name, "click", { selected = true })
+    missing(0, 2)
+    select(first, true)
+    missing(0, 1)
+    select(second, true)
+    missing(2, 0)
+    handler:update("CardItem", cost.id, "click", { selected = true })
+    missing(1, 0)
+    select(second, false)
+    missing(0, 1)
+    select(third, true)
+    missing(2, 0)
+    select(third, false)
+    handler:update("CardItem", cost.id, "click", { selected = false })
+    select(equal, true)
+    missing(0, 0)
+    lu.assertEquals(handler.pendings, {})
+    lu.assertTrue(handler:feasible())
+  end)
+end
+
+function Testqiao_client_query_paths:testCollateralSelectsTheOnlyHolderAndAsksForSlashTarget()
+  local server = room()
+  local me, holder = table.unpack(server.players, 1, 2)
+  local useCard = give(me, "qiao__collateral", Card.Club, 12)
+  local weapon = give(holder, "qiao__qinggang_sword", Card.Spade, 6)
+  run(function()
+    server:moveCardTo(weapon, Card.PlayerEquip, holder, fk.ReasonPut, "test", nil, true)
+  end)
+  withCardWatermarks(server, function(request, _, client)
+    local handler = request("PlayCard")
+    handler:update("CardItem", useCard.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_targets, { holder.id })
+    lu.assertFalse(handler:feasible())
+    lu.assertEquals(handler.change.qiaoSelectionMissing, { 0, 1 })
+    local victim = table.find(client.players, function(p)
+      return p.id ~= holder.id and handler:targetValidity(p.id)
+    end)
+    handler:update("Photo", victim.id, "click", { selected = true })
+    lu.assertTrue(handler:feasible())
+    lu.assertEquals(targetLabels(client.players[2]), { "刀被借" })
+    lu.assertEquals(targetLabels(victim), { "人被杀" })
+  end)
+end
+
+function Testqiao_client_query_paths:testResponseChoosesAmongMatchingCardsAndAllowsReplacement()
+  local server = room()
+  local player = server.players[1]
+  local peach = give(player, "qiao__peach", Card.Heart, 3)
+  local first = give(player, "qiao__jink", Card.Club, 4)
+  local second = give(player, "qiao__jink", Card.Diamond, 5)
+  withCardWatermarks(server, function(request)
+    local handler = request("AskForResponseCard", "jink")
+    lu.assertNil(handler.selected_card)
+    lu.assertEquals(handler.change.qiaoSelectionMissing, { 1, 0 })
+    handler:update("CardItem", first.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_card.id, first.id)
+    handler:update("CardItem", peach.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_card.id, first.id)
+    handler:update("CardItem", second.id, "click", { selected = true })
+    lu.assertEquals(handler.selected_card.id, second.id)
+    lu.assertFalse(handler.scene:getAllItems("CardItem")[first.id].selected)
+    handler:update("CardItem", second.id, "click", { selected = false })
+    lu.assertFalse(handler:feasible())
+  end)
+end
+
+function Testqiao_client_query_paths:testViewAsPromptsForDeclaredMaterialsAndSwitchesSingleMaterial()
+  local server = room()
+  local player = server.players[1]
+  local first = give(player, "qiao__jink", Card.Club, 3)
+  local second = give(player, "qiao__jink", Card.Diamond, 5)
+  give(player, "qiao__jink", Card.Heart, 7)
+  withCardWatermarks(server, function(request)
+    local handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_shu054_1", { selected = true })
+    lu.assertEquals(handler.pendings, {})
+    lu.assertEquals(handler.change.qiaoSelectionMissing, { 1, 0 })
+    handler:update("CardItem", first.id, "click", { selected = true })
+    handler:update("CardItem", second.id, "click", { selected = true })
+    lu.assertEquals(handler.pendings, { second.id })
+    lu.assertFalse(handler.scene:getAllItems("CardItem")[first.id].selected)
+    local function chooseTarget()
+      if #handler.selected_targets == 0 then
+        local target = table.find(handler.room.alive_players, function(p) return handler:targetValidity(p.id) end)
+        handler:update("Photo", target.id, "click", { selected = true })
+      end
+      lu.assertTrue(handler:feasible())
+    end
+    chooseTarget()
+
+    handler = request("PlayCard")
+    handler:selectSkill("qiao__skill_wu027_1", { selected = true })
+    lu.assertEquals(handler.pendings, {})
+    lu.assertEquals(handler.change.qiaoSelectionMissing, { 2, 0 })
+    handler:update("CardItem", first.id, "click", { selected = true })
+    lu.assertEquals(handler.change.qiaoSelectionMissing[1], 1)
+    handler:update("CardItem", second.id, "click", { selected = true })
+    chooseTarget()
+  end)
+end
+
 function Testqiao_client_query_paths:testOnlyAsWatermarksFollowRegisteredPlayUseAndResponseRequests()
   local server = room()
   local player = server.players[1]
@@ -606,6 +869,37 @@ function Testqiao_client_query_paths:testClientNotifiesStatusRefreshOnCardUseHis
     end)
     client.client.notifyUI = baseNotify
     ClientInstance, Self = savedClient, savedSelf
+    if not ok then error(err, 0) end
+  end)
+end
+
+function Testqiao_client_query_paths:testCardSelectionPopupsReceiveNativeRequestData()
+  client_room.run(room(), function(players)
+    local client = QiaoClient:new(ClientInstance.client)
+    client.settings = { gameMode = "qiao_heg_mode" }
+    local captured, command
+    local baseNotify = client.client.notifyUI
+    client.client.notifyUI = function(_, name, data) command, captured = name, data end
+    local ok, err = pcall(function()
+      client:askForCardChosen({ players[2], {
+        card_data = { { "$Hand", { 12, 13 } } }, visible_data = { ["12"] = false },
+      }, "$ChooseCard" })
+      lu.assertEquals(command, "CustomDialog")
+      lu.assertStrContains(captured.component.url, "/QiaoCardSelectionBox.qml")
+      local prop = captured.component.prop
+      lu.assertEquals(prop.groups, { { "$Hand", { 13, 12 } } })
+      lu.assertFalse(prop.visibility["12"])
+      lu.assertEquals({ prop.minimum, prop.maximum }, { 1, 1 })
+
+      client:notifyUI("AskForCardsAndChoice", { cards = { 12, 13 }, disabled = { 12 }, min = 1,
+        max = 1, choices = { "OK" }, cancel_choices = { "Cancel" } })
+      lu.assertEquals(command, "CustomDialog")
+      prop = captured.component.prop
+      lu.assertEquals(prop.groups, { { "", { 12, 13 } } })
+      lu.assertEquals(prop.disabledCards, { 12 })
+      lu.assertEquals(prop.cancelChoices, { "Cancel" })
+    end)
+    client.client.notifyUI = baseNotify
     if not ok then error(err, 0) end
   end)
 end

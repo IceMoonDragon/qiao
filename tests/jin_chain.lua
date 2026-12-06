@@ -158,6 +158,7 @@ local function checkRoukeConversion(cardName, accepts, cancelFollow)
           local reply = ""
           if not cancelFollow then
             reply = client_room.confirmSelection(room, who, params, {}, { p(2), p(3) }, function(handler)
+              lu.assertEquals(handler.selected_targets, {})
               lu.assertFalse(handler:feasible())
               lu.assertTrue(handler.scene:getAllItems("Button").Cancel.enabled)
             end)
