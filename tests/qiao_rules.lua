@@ -204,9 +204,9 @@ function Testqiao_rules:testCollectionAndFreeModeSettingsAreDistinct()
     local data = W.toQmlData(mode.ui_settings, config)
     lu.assertStrContains(data[1]._qml.url, "/ModeIntro.qml")
     lu.assertEquals(data[1].description, Fk:translate(":" .. mode.name))
-    lu.assertEquals(data[2].title, "qiao_rule_settings")
+    lu.assertEquals(data[2].title, mode.name == "qiao_free_mode" and "qiao_basic_rules" or "qiao_rule_settings")
     for _, group in ipairs(data) do
-      if group.title then groups[group.title] = true end
+      if group.title then groups[group.title] = group._children end
       for _, item in ipairs(group._children) do rows[item._settingsKey] = item end
     end
     local candidates = rows.qiao_candidate_summary._children
@@ -225,8 +225,13 @@ function Testqiao_rules:testCollectionAndFreeModeSettingsAreDistinct()
   local freeGroups, free = preferences(modes.qiao_free_mode)
   for _, group in ipairs({ "hegemony_additional_rule", "hegemony_special_rule" }) do
     lu.assertNil(collectionGroups[group])
-    lu.assertTrue(freeGroups[group])
+    lu.assertNil(freeGroups[group])
   end
+  lu.assertEquals(Fk:translate("qiao_basic_rules"), "基础规则")
+  lu.assertEquals(Fk:translate("qiao_additional_rules"), "附加规则")
+  lu.assertEquals(table.map(freeGroups.qiao_additional_rules, function(item) return item._settingsKey end), {
+    "watchNextDeputy", "enterBattleRoyalOnFirstShuffle", "revealAllOnStart", "qiao_wolves", Modes.sameConvertSetting,
+  })
   lu.assertEquals(table.map(collection.qiao_candidate_summary._children, function(item)
     return item._settingsKey
   end), { "qiao_candidate_han", "qiao_candidate_jin" })
@@ -238,7 +243,9 @@ function Testqiao_rules:testCollectionAndFreeModeSettingsAreDistinct()
   lu.assertEquals(Fk:translate(collection[Ascension.lordSetting].subTitle), "启用君主升变规则")
   lu.assertEquals(free[Ascension.lordSetting].value, Ascension.lordByBanScheme)
   lu.assertEquals(free[Ascension.lordSetting].model,
-    { Ascension.lordEnabled, Ascension.lordDisabled, Ascension.lordByBanScheme })
+    { Ascension.lordEnabled, Ascension.lordFirstOnly, Ascension.lordDisabled, Ascension.lordByBanScheme })
+  lu.assertEquals(Fk:translate(Ascension.lordFirstOnly), "仅开启初代君主")
+  lu.assertEquals(Fk:translate("help: " .. Ascension.lordFirstOnly), "每势力仅编号最小的君主可升变")
   lu.assertNil(collection.qiao_late_seat_compensation)
   lu.assertNil(collection.qiao_kingdom_limit)
   lu.assertFalse(collection.qiao_faction_ban_enabled.value)
@@ -247,11 +254,17 @@ function Testqiao_rules:testCollectionAndFreeModeSettingsAreDistinct()
   lu.assertNotNil(free.qiao_wolves)
   lu.assertNotNil(free.qiao_kingdom_limit)
   local compensation = free.qiao_late_seat_compensation
-  lu.assertEquals(compensation._qml.name, "TranslatedComboRow")
-  lu.assertEquals(compensation.model, { "qiao_late_seat_none", "qiao_late_seat_luck_card" })
+  lu.assertStrContains(compensation._qml.url, "/ModeChoiceRow.qml")
+  lu.assertEquals(compensation.model, { "qiao_late_seat_none", "qiao_late_seat_luck_card", "qiao_late_seat_dianhou" })
   lu.assertEquals(compensation.value, "qiao_late_seat_none")
   local _, saved = preferences(modes.qiao_free_mode, "qiao_late_seat_luck_card")
   lu.assertEquals(saved.qiao_late_seat_compensation.value, "qiao_late_seat_luck_card")
+  local _, savedDianhou = preferences(modes.qiao_free_mode, "qiao_late_seat_dianhou")
+  lu.assertEquals(savedDianhou.qiao_late_seat_compensation.value, "qiao_late_seat_dianhou")
+  lu.assertEquals(Fk:translate("help: qiao_late_seat_luck_card"),
+    "7 人及以上的对局中，7 号位及之后的玩家各额外获得 1 次手气卡。")
+  lu.assertEquals(Fk:translate("help: qiao_late_seat_dianhou"),
+    "7 人及以上的对局中，7 号位及之后的玩家各额外获得 1 枚殿后标记。")
   for name, pack in pairs(Fk.packages) do
     -- The ascension fixture is registered only for its collection-mode suites.
     if not pack._ascension_content then
