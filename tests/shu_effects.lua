@@ -94,9 +94,12 @@ local function testTargetPreviewsUseTheCurrentNativeSelection()
       lu.assertItemsEquals(labels(near), { "可猛撼", "可短兵" })
       lu.assertEquals(labels(far), { "可烈勇" })
 
+      lu.assertEquals(handler.selected_targets, {})
       handler:update("Photo", near.id, "click", { selected = true })
+      handler:update("Photo", far.id, "click", { selected = true })
+      lu.assertEquals(handler.selected_targets, { far.id })
       lu.assertItemsEquals(labels(near), { "可猛撼", "可短兵" })
-      lu.assertEquals(labels(far), {})
+      lu.assertEquals(labels(far), { "可烈勇" })
 
       handler:update("CardItem", duel, "click", { selected = true })
       lu.assertEquals(labels(near), {})

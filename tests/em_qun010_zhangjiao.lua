@@ -115,7 +115,9 @@ Testqiao_em_qun010_zhangjiao = {
   tearDown = support.clearRoom,
 }
 
-function Testqiao_em_qun010_zhangjiao:testDataFragment()
+Testqiao_em_qun010_zhangjiao_metadata = {}
+
+function Testqiao_em_qun010_zhangjiao_metadata:testDataFragment()
   local general = DATA.generals[1]
   lu.assertEquals(general.id, "qiao_heg__em_qun010")
   lu.assertEquals(DATA.skillCount, 3)
@@ -469,7 +471,9 @@ function Testqiao_em_qun010_zhangjiao:testFlagEntryFollowsKingdomAndFlagLoss()
     lu.assertTrue(play:cardValidity(ids[1]), "旗上天兵可选")
     lu.assertFalse(play:cardValidity(hand), "普通手牌不能作为旗上天兵")
     play:selectCard(ids[1], { selected = true })
-    lu.assertFalse(play:feasible(), "没有合法目标时确认键不可提交")
+    lu.assertEquals(play.pendings, { ids[1] })
+    lu.assertEquals(play.selected_targets, {})
+    lu.assertFalse(play:feasible(), "候选目标不唯一时应等待玩家选择")
     local near, far = clients[4], clients[8]
     lu.assertTrue(play:targetValidity(near.id), "攻击范围内目标可选")
     lu.assertFalse(play:targetValidity(far.id), "攻击范围外目标不可提交")
@@ -556,4 +560,4 @@ function Testqiao_em_qun010_zhangjiao:testHongfaInvalidationAndLoss()
   lu.assertTrue(finished)
 end
 
-return { name = "qiao_em_qun010_zhangjiao" }
+return { name = "qiao_em_qun010_zhangjiao" }, { name = "qiao_em_qun010_zhangjiao_metadata" }

@@ -9,6 +9,8 @@ local Ascension = require "packages.qiao.pkg.qiao_mode.rules.ascension"
 local Ban = require "packages.qiao.pkg.qiao_mode.rules.faction_ban"
 local Discard = require "packages.qiao.pkg.qiao_mode.rules.general_discard"
 local Versions = require "packages.qiao.pkg.qiao_mode.rules.general_versions"
+local Commander = require "packages.qiao.pkg.qiao_mode.rules.commander_retinue"
+local PairHp = require "packages.qiao.pkg.qiao_mode.rules.pair_hp"
 local RoomBans = require "packages.qiao.pkg.qiao_mode.rules.room_general_bans"
 local Locked = require "packages.qiao.pkg.qiao_mode.rules.locked_factions"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
@@ -74,7 +76,11 @@ function M.decode(reply)
 end
 
 ---Whether a pair is legal for this room: different cards, different true names
----unless same-name conversion is enabled, and a non-empty faction intersection.
+---when same-name conversion is enabled, and a non-empty faction intersection.
+local function dealableGeneral(name)
+  return Fk.generals[name] ~= nil and not Commander.isSoldier(name) and not Versions.is_lord(name)
+end
+
 ---@param room Room
 ---@param main string
 ---@param deputy string
@@ -82,7 +88,7 @@ end
 function M.canPair(room, main, deputy, kingdom)
   if main == deputy then return false end
   local a, b = Fk.generals[main], Fk.generals[deputy]
-  if not (a and b) then return false end
+  if not (dealableGeneral(main) and dealableGeneral(deputy)) then return false end
   if not room:getSettings("disableSameConvert") and a.trueName == b.trueName then return false end
   return #Guest.pairKingdoms(room, main, deputy, kingdom and { kingdom }) > 0
 end
@@ -121,6 +127,10 @@ function M.firstLegalPair(room, names, kingdom)
   return M.legalPairs(room, names, kingdom)[1]
 end
 
+local function eligibleCandidate(name, dealt)
+  return dealableGeneral(name) and (dealt or Fk:canUseGeneral(name))
+end
+
 ---Whether a reply name is an offered card or a legal same-name replacement.
 ---@param room Room
 ---@param offers string[]
@@ -129,9 +139,10 @@ end
 function M.offered(room, offers, name)
   if type(name) ~= "string" then return false end
   local general = Fk.generals[name]
-  if not general or not Fk:canUseGeneral(name) then return false end
+  local dealt = table.contains(offers, name)
+  if not eligibleCandidate(name, dealt) then return false end
+  if dealt then return true end
   return table.find(offers, function(original)
-    if original == name then return true end
     return not room:getSettings("disableSameConvert")
       and Fk.generals[original].trueName == general.trueName
   end) ~= nil
@@ -143,16 +154,19 @@ end
 ---@return string[], table<string, string[]>
 function M.pairing(room, offers, kingdom)
   local names, seen = {}, {}
-  local function add(name)
-    if not seen[name] and Fk:canUseGeneral(name) and inKingdom(room, name, kingdom) then
+  local function add(name, trusted)
+    if not seen[name] and eligibleCandidate(name, trusted) and inKingdom(room, name, kingdom) then
       seen[name] = true
       table.insert(names, name)
     end
   end
   for _, name in ipairs(offers) do
-    add(name)
+    -- 候选牌已由本房间将池和禁选流程筛过；这里不能再用 canUseGeneral
+    -- 过滤，否则 currentRoom 状态不稳定时会把整组候选（含野心家主将）
+    -- 误判为不可用。
+    add(name, true)
     if not room:getSettings("disableSameConvert") then
-      for _, same in ipairs(Fk:getSameGenerals(name)) do add(same) end
+      for _, same in ipairs(Fk:getSameGenerals(name)) do add(same, false) end
     end
   end
   local pairing = {}
@@ -189,9 +203,110 @@ local function validFreeGeneral(name)
   return general ~= nil and not general.total_hidden and name ~= "anjiang"
 end
 
-function M.prompt(room)
+-- 第二个位置留给旧调用传入的候选列表。禁选提示只取决于房间规则与该席分配。
+function M.prompt(room, _, kingdom, seat)
+  local suffix = room:getBanner("qiao_wild_generals_banned") and "NoWild" or ""
+  if kingdom then
+    local key = "#QiaoChooseLockedKingdom"
+    if Locked.isLandlord(room) then key = seat == 1 and "#QiaoChooseLandlord" or "#QiaoChooseFarmer" end
+    return key .. suffix .. ":::" .. Ban.kingdomLabel(kingdom) .. ":seat#" .. seat
+  end
   local banned = room:getBanner("qiao_banned_kingdoms") or {}
-  return "#QiaoChooseGeneralsBans:::" .. (#banned > 0 and kingdomList(banned) or "无")
+  return "#QiaoChooseGeneralsBans" .. suffix .. ":::" .. (#banned > 0 and kingdomList(banned) or "无")
+end
+
+local function isPrintedMultiFaction(name)
+  local general = Fk.generals[name]
+  return general ~= nil and #Ban.affiliations(general) > 1
+end
+
+local function isGuestWithKingdom(room, name, kingdom)
+  if not kingdom or not Guest.replacementEnabled(room) then return false end
+  local entry = Guest.factionsOf(room, name)
+  if not entry then return false end
+  local guest = entry.guestKingdoms or (entry.source == "guest" and entry.kingdoms) or {}
+  return table.contains(guest, kingdom)
+end
+
+local function pairLegalKingdoms(room, main, deputy, kingdom, freeAssign)
+  if main == deputy then return {} end
+  if freeAssign then
+    if not (validFreeGeneral(main) and validFreeGeneral(deputy)) then return {} end
+    local normal = Guest.pairKingdoms(room, main, deputy)
+    if #normal > 0 then return normal end
+    local fallback = Guest.freePairKingdoms(room, main, deputy)
+    return #fallback > 0 and fallback or { Guest.fallbackKingdom(room) }
+  end
+  if not M.canPair(room, main, deputy, kingdom) then return {} end
+  return Guest.pairKingdoms(room, main, deputy, kingdom and { kingdom })
+end
+
+---Determine whether pairing (main, deputy) triggers 〖应期〗 or 〖金契〗 during selection.
+---Returns "multi", "guest", "conditional", "jinqi", or nil.
+function M.yingqiStatus(room, main, deputy, kingdom, freeAssign)
+  local mainHas = PairHp.has_yingqi(main)
+  local deputyHas = PairHp.has_yingqi(deputy)
+  local mainJinqi = PairHp.has_jinqi(main)
+  local deputyJinqi = PairHp.has_jinqi(deputy)
+  if not mainHas and not deputyHas and not mainJinqi and not deputyJinqi then return nil end
+  local legal = pairLegalKingdoms(room, main, deputy, kingdom, freeAssign)
+  if #legal == 0 then return nil end
+
+  local matched, allMulti = 0, true
+  for _, k in ipairs(legal) do
+    local mainMulti = mainHas and isPrintedMultiFaction(deputy)
+    local deputyMulti = deputyHas and isPrintedMultiFaction(main)
+    local mainGuest = mainHas and isGuestWithKingdom(room, deputy, k)
+    local deputyGuest = deputyHas and isGuestWithKingdom(room, main, k)
+    if mainMulti or deputyMulti or mainGuest or deputyGuest then
+      matched = matched + 1
+      if not (mainMulti or deputyMulti) then allMulti = false end
+    end
+  end
+  if matched > 0 then
+    if matched < #legal then return "conditional" end
+    return allMulti and "multi" or "guest"
+  end
+  if (mainJinqi and PairHp.is_female(deputy)) or (deputyJinqi and PairHp.is_female(main)) then
+    return "jinqi"
+  end
+  return nil
+end
+
+function M.yingqiPairs(room, names, kingdom, freeAssign)
+  local pool = names
+  if freeAssign then
+    pool = {}
+    for name in pairs(Fk.generals) do
+      if validFreeGeneral(name) then table.insert(pool, name) end
+    end
+  end
+  local holders = table.filter(pool, function(name)
+    return PairHp.has_yingqi(name) or PairHp.has_jinqi(name)
+  end)
+  if #holders == 0 then return {}, {} end
+  local pairsMap, bonuses = {}, {}
+  local function record(main, deputy)
+    local status = M.yingqiStatus(room, main, deputy, kingdom, freeAssign)
+    if status then
+      pairsMap[main] = pairsMap[main] or {}
+      pairsMap[main][deputy] = status
+      local bonus = PairHp.pairFishBonus(main, deputy, room)
+      if bonus > 0 then
+        bonuses[main] = bonuses[main] or {}
+        bonuses[main][deputy] = bonus
+      end
+    end
+  end
+  for _, holder in ipairs(holders) do
+    for _, partner in ipairs(pool) do
+      if partner ~= holder then
+        record(holder, partner)
+        record(partner, holder)
+      end
+    end
+  end
+  return pairsMap, bonuses
 end
 
 local function ascensionHints(room, names, freeAssign)
@@ -199,27 +314,38 @@ local function ascensionHints(room, names, freeAssign)
   local hints, loyaltyHints = {}, {}
   local function add(name, general)
     if general.kingdom == "wild" then
+      local kingdoms = {}
       for _, loyalty in ipairs(Versions.loyalty_versions(name)) do
         if RoomBans.allows(room, loyalty) then
-          local possible
           if freeAssign then
-            possible = Guest.factionsOf(room, loyalty)
+            local entry = Guest.factionsOf(room, loyalty)
+            for _, kingdom in ipairs(entry and entry.kingdoms or {}) do
+              if table.contains(allowed, kingdom) then table.insertIfNeed(kingdoms, kingdom) end
+            end
           else
-            possible = table.find(names, function(deputy)
-              return M.canPair(room, name, deputy) and #Guest.pairKingdoms(room, loyalty, deputy, allowed) > 0
-            end)
-          end
-          if possible then
-            hints[name] = true
-            loyaltyHints[name] = true
-            return
+            for _, deputy in ipairs(names) do
+              if deputy ~= name then
+                for _, kingdom in ipairs(Guest.pairKingdoms(room, loyalty, deputy, allowed)) do
+                  table.insertIfNeed(kingdoms, kingdom)
+                end
+              end
+            end
           end
         end
       end
+      if #kingdoms > 0 then
+        hints[name] = true
+        loyaltyHints[name] = kingdoms
+      end
     else
       local lord = Versions.lord_version(name)
-      if Ascension.allows_lord_ascension(room, lord) and table.find(Versions.lord_kingdoms(lord), function(kingdom)
-        return table.contains(allowed, kingdom)
+      local factions = Versions.lord_kingdoms(lord)
+      if lord and Versions.lords[lord].wildLord then
+        local original = Guest.resolve(name, allowed, Guest.replacementEnabled(room))
+        factions = original and original.kingdoms or {}
+      end
+      if table.find(factions, function(kingdom)
+        return table.contains(allowed, kingdom) and Ascension.allows_lord_ascension(room, lord, kingdom)
       end) then hints[name] = true end
     end
   end
@@ -243,18 +369,18 @@ function M.askData(room, offers, guests, kingdom, seat)
   local freeAssign = M.freeAssign(room)
   local guestIllustrations = Guest.replacementEnabled(room)
   local ascensions, loyaltyAscensions = ascensionHints(room, names, freeAssign)
-  local prompt = M.prompt(room)
-  if kingdom then
-    local key = "#QiaoChooseLockedKingdom"
-    if Locked.isLandlord(room) then key = seat == 1 and "#QiaoChooseLandlord" or "#QiaoChooseFarmer" end
-    prompt = key .. ":::" .. Ban.kingdomLabel(kingdom) .. ":seat#" .. seat
-  end
+  local yingqiPairs, yingqiBonuses = M.yingqiPairs(room, names, kingdom, freeAssign)
   local wild, guestFactions = {}, {}
-  for _, name in ipairs(names) do
+  local function markFactions(name)
+    if guestFactions[name] ~= nil then return end
     local entry = Guest.factionsOf(room, name)
     guestFactions[name] = Guest.displayFactions(entry)
     if entry and entry.wild then wild[name] = true end
   end
+  for _, name in ipairs(names) do markFactions(name) end
+  -- 即使某张野心家候选因外部状态未进入 pairing，也必须让客户端识别其
+  -- “只能作主将”的标记，否则选中后会把所有副将都判成不可选。
+  for _, name in ipairs(offers) do markFactions(name) end
   if freeAssign and guestIllustrations then
     -- 自由选将换入的客将也显示完整客籍，重抽资格仍随原始候选。
     for name in pairs(Guest.guests) do
@@ -271,13 +397,13 @@ function M.askData(room, offers, guests, kingdom, seat)
         prop = {
           generals = table.simpleClone(offers),
           choiceNum = 2,
-          prompt = prompt,
+          prompt = M.prompt(room, offers, kingdom, seat),
           hegemony = true,
           convertDisabled = room:getSettings("disableSameConvert") or false,
           ruleType = M.rule,
           extraData = { pairing = pairing, wild = wild, guests = guests, guestFactions = guestFactions,
-            ascensions = ascensions, loyaltyAscensions = loyaltyAscensions, locked = kingdom ~= nil,
-            freeAssign = freeAssign, guestIllustrations = guestIllustrations,
+            ascensions = ascensions, loyaltyAscensions = loyaltyAscensions, yingqiPairs = yingqiPairs, yingqiBonuses = yingqiBonuses,
+            locked = kingdom ~= nil, freeAssign = freeAssign, guestIllustrations = guestIllustrations,
             offers = table.simpleClone(offers) },
         },
       },
@@ -472,7 +598,7 @@ end
 function M.applyRedraw(room, player, offers, names)
   if not canRedraw(room) then return false, nil, "redraw_disabled" end
   names = table.filter(names, function(name)
-    return Guest.isGuest(room, name) and table.contains(offers[player], name)
+    return Guest.canRedraw(room, name) and table.contains(offers[player], name)
   end)
   if #names == 0 then return false, nil, "no_guest_candidate" end
   local replacements, reason = M.replacements(room, offers[player], names)
@@ -509,7 +635,7 @@ Fk:addMiniGame {
     local slot, original = tonumber(message[2]), message[3]
     local offers = state.offers[player]
     if message[1] ~= "redraw" or not slot or offers[slot] ~= original or not original
-      or state.failed[original] or not Guest.isGuest(room, original) then return end
+      or state.failed[original] or not Guest.canRedraw(room, original) then return end
     local ok = M.applyRedraw(room, player, state.offers, { original })
     if not ok then state.failed[original] = true end
     local guests = table.filter(Guest.guestCandidates(room, offers), function(name)

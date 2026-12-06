@@ -49,6 +49,47 @@ function Testqiao_buchen_lower:testHefuOnlyTriggersForFirstAppliedAdaptation()
   end)
 end
 
+function Testqiao_buchen_lower:testYongyiSkipsSoldierAndHidesRemainingGeneral()
+  play("hanjin058", function(room, p, other)
+    other.general = "blank_shibing"
+    room:setPlayerMark(other, "__heg_general", "blank_shibing")
+    local deputy = other.deputyGeneral
+    T.withSkillRequests(room, "qiao__skill_hanjin058_2", {
+      askToChoosePlayers = function(_, who, params)
+        lu.assertTrue(table.contains(params.targets, other))
+        return { other }
+      end,
+    }, function()
+      room:damage { from = other, to = p, damage = 1 }
+    end)
+    lu.assertEquals(other.general, "blank_shibing", "士兵牌不能被暗置")
+    lu.assertEquals(other.deputyGeneral, "anjiang", "应改选可暗置的副将")
+    lu.assertNotEquals(deputy, "anjiang")
+  end)
+end
+
+function Testqiao_buchen_lower:testYongyiOnlyUnhideableGeneralsForceLoseHp()
+  play("hanjin058", function(room, p, other)
+    other.general = "qiao_heg__em_shu001"
+    other.deputyGeneral = "anjiang"
+    room:setPlayerMark(other, "__heg_general", "qiao_heg__em_shu001")
+    room:setPlayerMark(other, "__heg_deputy", "")
+    local hp = other.hp
+    T.withSkillRequests(room, "qiao__skill_hanjin058_2", {
+      askToChoosePlayers = function(_, who, params)
+        lu.assertTrue(table.contains(params.targets, other))
+        return { other }
+      end,
+      askToChoice = function()
+        error("没有可暗置的武将牌时不应询问暗置")
+      end,
+    }, function()
+      room:damage { from = other, to = p, damage = 1 }
+    end)
+    lu.assertEquals(other.hp, hp - 1, "单亮君主只能失去1点体力")
+  end)
+end
+
 function Testqiao_buchen_lower:testXueluConsumesDiscardBeforeIncreasingSlashQuota()
   play("hanwei031", function(room, p)
     local s = "qiao__skill_hanwei031_1"
@@ -107,7 +148,19 @@ function Testqiao_buchen_lower:testLiuzhuanCanCollectOnlyTheDiscardedDiamond()
       return {diamond.id}
     end}, function() room:throwCard({diamond.id, heart.id}, "test", other, other) end)
     lu.assertEquals(p:getPile("qiao_liuba_bi"), {diamond.id})
+    lu.assertEquals(p:getMark("@qiao_liuzhuan"), 0, "“币”已单独显示，不再重复显示流转计数")
     lu.assertEquals(room:getCardArea(heart.id), Card.DiscardPile)
+  end)
+end
+
+function Testqiao_buchen_lower:testLangjiDisplaysDistanceBonusAsPlusOne()
+  play("shu086", function(room, p, other)
+    lu.assertEquals(p:getMark("@qiao_langji-turn"), "+1", "距离加成应显示 +1")
+    local use = UseCardData:new { from = other, tos = { p }, card = Fk:cloneCard("qiao__slash") }
+    room.logic:trigger(fk.TargetConfirming, p, use)
+    lu.assertEquals(p:getMark("@qiao_langji-turn"), 0)
+    room.logic:trigger(fk.TurnStart, p, {})
+    lu.assertEquals(p:getMark("@qiao_langji-turn"), "+1")
   end)
 end
 
@@ -153,6 +206,37 @@ function Testqiao_buchen_lower:testGuangaoSkipsUnmodifiedSlashAndOffersAllFinalT
   end)
 end
 
+function Testqiao_buchen_lower:testGuangaoRequiresShownSkillWhenAnotherPlayerUsesSlash()
+  play("weiwu080", function(room, p, other, third)
+    local s = "qiao__skill_weiwu080_1"
+    p:hideGeneral(false)
+    local asked = 0
+    local hiddenUse = UseCardData:new {from = other, tos = {third}, card = Fk:cloneCard("qiao__slash")}
+    T.withSkillRequests(room, s, {
+      askToChoosePlayers = function() asked = asked + 1 return {} end,
+    }, function()
+      room.logic:trigger(fk.AfterCardTargetDeclared, p, hiddenUse)
+    end)
+    lu.assertEquals(asked, 0, "文钦未明置时不应向用牌者询问追加目标")
+    lu.assertFalse(table.contains(hiddenUse.tos, p))
+
+    p:revealGeneral(false)
+    local chosen
+    local shownUse = UseCardData:new {from = other, tos = {third}, card = Fk:cloneCard("qiao__slash")}
+    T.withSkillRequests(room, s, {
+      askToChoosePlayers = function(_, who, req)
+        lu.assertIs(who, other, "追加目标的选择权属于使用【杀】的其他角色")
+        chosen = req.targets[1]
+        return { chosen }
+      end,
+    }, function()
+      room.logic:trigger(fk.AfterCardTargetDeclared, p, shownUse)
+    end)
+    lu.assertIs(chosen, p, "文钦明置后应作为可追加目标提供")
+    lu.assertTrue(table.contains(shownUse.tos, p))
+  end)
+end
+
 function Testqiao_buchen_lower:testHuhuReturnsUnspentCardsToHand()
   play("jinqun080", function(room, p)
     local s = "qiao__skill_jinqun080_2"
@@ -170,27 +254,36 @@ function Testqiao_buchen_lower:testHuhuReturnsUnspentCardsToHand()
   end)
 end
 
-function Testqiao_buchen_lower:testXisheChangesDeputyPrivatelyAndRestoresOnReveal()
-  play("qun086", function(room, p, other)
+local function checkXisheDoubleKill(acceptFirst)
+  play("qun086", function(room, p, other, third)
+    T.installDualGenerals(room, p, {main = "qiao_test__qun_1", deputy = "qiao_heg__qun086", kingdom = "qun"})
     local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
     room:setBanner("all_kingdoms", {"wei", "shu", "wu", "qun", "han", "jin"})
     room:setTag(Guest.key, nil)
     local name, sk = "qiao_heg__qun007", "qiao__skill_qun086_1"
-    room.general_pile = {name}
-    local slash = Fk:cloneCard("qiao__slash")
-    slash.skillName = sk
-    local candidates
+    room.general_pile = {name, "qiao_heg__qun012"}
+    local halberd, armor = give(room, p, "halberd"), give(room, p, "eight_diagram")
+    room:moveCardTo({halberd.id, armor.id}, Card.PlayerEquip, p, fk.ReasonPut, "test")
+    other.hp, third.hp = 1, 1
+    room.current, other.phase = other, Player.Start
+    local prompts = 0
     T.withSkillRequests(room, sk, {
-      askToSkillInvoke = function() return true end,
+      askToDiscard = function() return {armor.id} end,
+      askToSkillInvoke = function()
+        prompts = prompts + 1
+        return acceptFirst or prompts == 2
+      end,
       askToCustomDialog = function(_, who, req)
         lu.assertIs(who, p)
-        candidates = req.component.prop.candidates
+        lu.assertTrue(table.contains(req.component.prop.candidates, name))
         return {general = name}
       end,
     }, function()
-      room.logic:trigger(fk.Death, other, {who = other, damage = {from = p, to = other, card = slash}})
+      FkTest.setNextReplies(p, {FkTest.ReplyUseSkill("#qiao__halberd_active", {third})})
+      room.logic:trigger(fk.EventPhaseStart, other, {phase = Player.Start})
     end)
-    lu.assertEquals(candidates, {name})
+    lu.assertTrue(other.dead and third.dead)
+    lu.assertEquals(prompts, acceptFirst and 1 or 2)
     lu.assertEquals(p.deputyGeneral, "anjiang")
     lu.assertEquals(p:getMark("__heg_deputy"), name)
     lu.assertNil(cbor.decode(room:serialize(other).players[p.id].mark).__heg_deputy)
@@ -200,6 +293,61 @@ function Testqiao_buchen_lower:testXisheChangesDeputyPrivatelyAndRestoresOnRevea
     p:revealGeneral(true)
     lu.assertEquals(p.deputyGeneral, name)
     lu.assertTrue(p:hasSkill(printed))
+  end)
+end
+
+function Testqiao_buchen_lower:testXisheDoubleKillChangesDeputyPrivatelyOnlyOnce()
+  checkXisheDoubleKill(true)
+end
+
+function Testqiao_buchen_lower:testXisheMayChangeOnSecondDeathAfterDecliningFirst()
+  checkXisheDoubleKill(false)
+end
+
+function Testqiao_buchen_lower:testDuwuOrdersUnknownInRangeOnly()
+  play("wu042", function(room, p, other, far)
+    for _, to in ipairs(room:getOtherPlayers(p)) do room:setPlayerProperty(to, "kingdom", "wu") end
+    local skill = Fk.skills["qiao__skill_wu042_2"]
+    lu.assertFalse(skill:canUse(p))
+    room:setPlayerProperty(far, "kingdom", "wei")
+    lu.assertFalse(p:inMyAttackRange(far))
+    room:setPlayerProperty(other, "kingdom", "unknown")
+    lu.assertTrue(skill:canUse(p))
+    local hp, asked = other.hp, {}
+    T.withSkillRequests(room, "do_command", {askToChoice = function(_, who)
+      table.insert(asked, who.id)
+      return "Cancel"
+    end}, function()
+      local use = {from = p, tos = {}, cards = {}}
+      room:useSkill(p, skill, function() skill:onUse(room, use) end, use)
+    end)
+    lu.assertEquals(asked, {other.id})
+    lu.assertEquals(other.hp, hp - 1)
+  end)
+end
+
+function Testqiao_buchen_lower:testZhongyiOffersSavageAssaultAfterSlashResponse()
+  play("wuhan062", function(room, p, current)
+    local assault, slash = give(room, current, "savage_assault"), give(room, p, "slash")
+    local offers = {}
+    T.withSkillRequests(room, "qiao__skill_wuhan062_1", {
+      askToSkillInvoke = function() return true end,
+      askToUseVirtualCard = function(_, who, params)
+        lu.assertIs(who, p)
+        table.insert(offers, params.name)
+      end,
+    }, function()
+      T.withSkillRequests(room, "slash", {askToResponse = function(r, who, params, original)
+        if who == p then FkTest.setNextReplies(p, {{card = slash.id}}) end
+        return original(r, who, params)
+      end}, function()
+        FkTest.setNextReplies(current, {{card = assault.id, targets = {}}, ""})
+        GameEvent.Turn:create(TurnData:new(current, "game_rule", {Player.Play, Player.Finish})):exec()
+      end)
+      GameEvent.Turn:create(TurnData:new(current, "game_rule", {Player.Finish})):exec()
+    end)
+    lu.assertEquals(room:getCardArea(slash.id), Card.DiscardPile)
+    lu.assertEquals(offers, {{"qiao__savage_assault"}})
   end)
 end
 
@@ -236,6 +384,7 @@ end
 
 function Testqiao_buchen_lower:testFenaoLimitsOnlyTheRevealedBatchUntilOwnersTurnEnds()
   play("shuqun072", function(room, p, other)
+    local CardMarks = require "packages.qiao.pkg.qiao_buchen.card_marks"
     room:throwCard(p:getCardIds("h"), "test", p, p)
     local old = give(room, p, "slash")
     local s = "qiao__skill_shuqun072_1"
@@ -245,28 +394,397 @@ function Testqiao_buchen_lower:testFenaoLimitsOnlyTheRevealedBatchUntilOwnersTur
     local fresh = give(room, p, "slash")
     lu.assertTrue(p:prohibitUse(old))
     lu.assertFalse(p:prohibitUse(fresh))
+    lu.assertEquals(Fk:translate(CardMarks.FENAO_DISPLAY), "忿傲")
+    lu.assertEquals(old:getMark(CardMarks.FENAO_DISPLAY), 1)
+    lu.assertEquals(fresh:getMark(CardMarks.FENAO_DISPLAY), 0)
     room.logic:trigger(fk.TurnEnd, other, {})
     lu.assertTrue(p:prohibitUse(old))
+    lu.assertEquals(old:getMark(CardMarks.FENAO_DISPLAY), 1)
     room.logic:trigger(fk.TurnEnd, p, {})
     lu.assertFalse(p:prohibitUse(old))
+    lu.assertEquals(old:getMark(CardMarks.FENAO_DISPLAY), 0)
   end)
 end
 
 function Testqiao_buchen_lower:testHuomaiCancelsSlashAndRemovesOneDisasterPerRecovery()
+  local prompts = {}
   play("jin027", function(room, p, a)
     local card = give(room, p, "jink")
+    give(room, p, "slash")
+    local old = give(room, p, "jink")
+    p:addToPile("qiao_yang_huo", { old.id }, true)
     local hp = p.hp
-    local s = "qiao__skill_jin027_2"
-    T.withSkillRequests(room, s, {askToCards = function() return {card.id} end}, function()
-      room:useCard {from = a, tos = {p}, card = Fk:cloneCard("qiao__slash"), extraUse = true}
-      lu.assertEquals(p.hp, hp)
-      lu.assertEquals(p:getPile("qiao_yang_huo"), {card.id})
-      room:loseHp(p, 1, "test")
-      room:recover {who = p, num = 1, recoverBy = a, skillName = "test"}
-      lu.assertEquals(p:getPile("qiao_yang_huo"), {})
-      lu.assertEquals(room:getCardArea(card.id), Card.DiscardPile)
+    FkTest.setRoomBreakpoint(p, "AskForUseActiveSkill", function(request)
+      if request[4] and request[4].skillName == "qiao__skill_jin027_2" then
+        table.insert(prompts, Fk:translate(request[2]))
+      end
+      return false
     end)
+    FkTest.setNextReplies(p, { FkTest.ReplyChooseCards({ card.id }) })
+    room:useCard {from = a, tos = {p}, card = Fk:cloneCard("qiao__slash"), extraUse = true}
+    lu.assertEquals(p.hp, hp)
+    lu.assertEquals(p:getPile("qiao_yang_huo"), {old.id, card.id})
+    room:loseHp(p, 1, "test")
+    FkTest.setNextReplies(p, { FkTest.ReplyChooseCards({ card.id }) })
+    room:recover {who = p, num = 1, recoverBy = a, skillName = "test"}
+    lu.assertEquals(p:getPile("qiao_yang_huo"), {old.id})
+    lu.assertEquals(room:getCardArea(card.id), Card.DiscardPile)
   end)
+  lu.assertEquals(#prompts, 2)
+  lu.assertStrContains(prompts[1], "祸埋")
+  lu.assertStrContains(prompts[1], "不再是此【杀】的目标")
+  lu.assertStrContains(prompts[2], "移入弃牌堆")
+end
+
+function Testqiao_buchen_lower:testZhusaiPolicyMarkKeepsXueluStatusAndOrdinarySlashCounts()
+  local clientRoom = __dofile("../../../tests/support/client_room.lua")
+  local policy = require "packages.qiao.pkg.qiao_mode.rules.card_use_targets"
+  local QiaoClient = require "packages.qiao.pkg.qiao_mode.client"
+  local zhusai, xuelu, mark = "qiao__skill_qunhan026_1", "qiao__skill_hanwei031_1", "qiao_xuelu-turn"
+  local completed = false
+  play("hanwei031", function(room, actor, damaged, defender)
+    T.installDualGenerals(room, actor, {
+      main = "qiao_heg__qunhan026", deputy = "qiao_heg__hanwei031", kingdom = "han",
+    })
+    local payment = give(room, actor, "jink")
+    local slash = give(room, actor, "thunder__slash", Card.Spade)
+    local defense = give(room, defender, "jink")
+    T.withSkillRequests(room, xuelu, {
+      askToDiscard = function()
+        room:throwCard(payment.id, xuelu, actor, actor)
+        return { payment.id }
+      end,
+    }, function()
+      room.logic:trigger(fk.CardUseFinished, actor, { from = actor, tos = {}, card = Fk:cloneCard("qiao__duel") })
+    end)
+    lu.assertEquals(actor:getMark(mark), 1)
+
+    local added, cleared = false, false
+    local broadcast = room.doBroadcastNotify
+    function room:doBroadcastNotify(command, data, ...)
+      if command == "SetPlayerMark" and data[1] == actor.id and data[2] == policy.POLICY_MARK then
+        clientRoom.run(self, function(players)
+          local source = players[actor.seat]
+          local board = QiaoClient:new(ClientInstance.client)
+          board.players = players
+          local previous = ClientInstance.current_request_handler
+          ClientInstance.current_request_handler = nil
+          local ok, err = pcall(function()
+            board.client = { notifyUI = function(_, notification)
+              if notification ~= "QiaoSkillStatusChanged" then return end
+              local virtual = Fk:cloneCard("qiao__slash")
+              local temporary = policy.activePolicy(Fk:currentRoom(), source, virtual)
+              local state = table.find(board:skillStates(source.id), function(entry) return entry.id == mark end)
+              lu.assertEquals(state.value, "剩1")
+              lu.assertStrContains(state.description, "已用1／上限2")
+              if type(data[3]) == "table" then
+                lu.assertEquals(temporary.kind, policy.KIND_EXPLICIT)
+                local proxy = virtual:getSkill(source)
+                lu.assertNotIs(proxy, virtual.skill)
+                lu.assertEquals(proxy:getMaxUseTime(source, Player.HistoryPhase, virtual), 2)
+                added = true
+              else
+                lu.assertNil(temporary)
+                cleared = true
+              end
+            end }
+            -- 确保代理来自这次客户端通知，而非复制出的服务端标记。
+            source:setMark(policy.POLICY_MARK, 0)
+            board:handleSetPlayerMark(table.simpleClone(data))
+          end)
+          ClientInstance.current_request_handler = previous
+          assert(ok, err)
+        end)
+      end
+      return broadcast(self, command, data, ...)
+    end
+
+    local hp = damaged.hp
+    T.withSkillRequests(room, zhusai, {
+      askToSkillInvoke = function() return true end,
+      askToChoice = function(_, player)
+        lu.assertIs(player, damaged)
+        return "qiao_zhusai_attack"
+      end,
+      askToChoosePlayers = function(_, player, params)
+        lu.assertIs(player, actor)
+        lu.assertTrue(table.contains(params.targets, defender))
+        return { defender }
+      end,
+    }, function()
+      FkTest.setNextReplies(damaged, { "__cancel" })
+      FkTest.setNextReplies(defender, { FkTest.ReplyCard(defense, {}) })
+      room:useCard(room:handleUseCardReply(actor, { card = slash.id, targets = { damaged.id } }))
+    end)
+    room.doBroadcastNotify = broadcast
+    lu.assertTrue(added and cleared)
+    lu.assertEquals(damaged.hp, hp - 1)
+    lu.assertEquals(room:getCardArea(defense.id), Card.DiscardPile)
+    lu.assertEquals(actor:usedCardTimes("slash", Player.HistoryPhase), 1)
+    lu.assertEquals(actor:usedCardTimes("slash", Player.HistoryTurn), 1)
+    completed = true
+  end)
+  lu.assertTrue(completed, "逐塞的标记刷新和用牌结算应运行到最后一个断言")
+end
+
+function Testqiao_buchen_lower:testXueluAndZhaxiangDisplayRemainingSlashTimesAcrossUsesAndTurnEnd()
+  play("hanwei031", function(room, p, target)
+    local client_room = __dofile("../../../tests/support/client_room.lua")
+    local QiaoClient = require "packages.qiao.pkg.qiao_mode.client"
+    local s = "qiao__skill_hanwei031_1"
+    room:throwCard(p:getCardIds("he"), "test", p, p)
+    local d1, d2 = give(room, p, "jink", Card.Club), give(room, p, "jink", Card.Spade)
+    local slashCard = give(room, p, "slash", Card.Spade)
+
+    local function stateOf(who, id)
+      local found
+      client_room.run(room, function(clients, clientRoom)
+        clientRoom.current = clients[room.current.seat]
+        local client = QiaoClient:new(ClientInstance.client)
+        client.players = clients
+        local savedSelf = Self
+        Self = clients[1]
+        found = table.find(client:skillStates(who.id), function(entry) return entry.id == id end)
+        Self = savedSelf
+      end)
+      return found
+    end
+
+    -- 连续两次使用锦囊并弃牌：剩余【杀】次数依次变为 2、3。
+    for idx, mat in ipairs({ d1, d2 }) do
+      T.withSkillRequests(room, s, { askToDiscard = function()
+        room:throwCard(mat.id, s, p, p)
+        return { mat.id }
+      end }, function()
+        room.logic:trigger(fk.CardUseFinished, p, { from = p, tos = {}, card = Fk:cloneCard("qiao__duel") })
+      end)
+      local st = stateOf(p, "qiao_xuelu-turn")
+      lu.assertNotNil(st)
+      lu.assertEquals(st.title, "血路")
+      lu.assertEquals(st.value, "剩" .. (idx + 1))
+    end
+
+    -- 效果中直接结算的【杀】不计入出牌阶段常规次数；通过常规空闲出牌回包使用的【杀】计入次数并将剩余次数从 3 扣减为 2。
+    FkTest.setNextReplies(target, { "__cancel" })
+    room:useCard { from = p, tos = { target }, card = Fk:cloneCard("qiao__slash") }
+    lu.assertEquals(p:usedCardTimes("slash", Player.HistoryTurn), 0)
+    lu.assertEquals(stateOf(p, "qiao_xuelu-turn").value, "剩3")
+
+    FkTest.setNextReplies(target, { "__cancel" })
+    local idleSlash = room:handleUseCardReply(p, { card = slashCard.id, targets = { target.id } })
+    room:useCard(idleSlash)
+    lu.assertEquals(p:usedCardTimes("slash", Player.HistoryTurn), 1)
+    local afterSlash = stateOf(p, "qiao_xuelu-turn")
+    lu.assertEquals(afterSlash.value, "剩2")
+    lu.assertStrContains(afterSlash.description, "已用1／上限3，剩余2次")
+
+    room:clearHistory(Player.HistoryPhase)
+    lu.assertEquals(p:usedCardTimes("slash", Player.HistoryPhase), 0)
+    lu.assertEquals(p:usedCardTimes("slash", Player.HistoryTurn), 1)
+    lu.assertEquals(stateOf(p, "qiao_xuelu-turn").value, "剩3")
+    p.phase = Player.Finish
+    lu.assertEquals(stateOf(p, "qiao_xuelu-turn").value, "弃2")
+    local discard = give(room, target, "jink")
+    give(room, target, "jink")
+    local maximum
+    T.withSkillRequests(room, s, {
+      askToChoosePlayers = function() return {target} end,
+      askToChooseCards = function(_, _, params)
+        maximum = params.max
+        return {discard.id}
+      end,
+    }, function() room.logic:trigger(fk.EventPhaseStart, p, {phase = Player.Finish}) end)
+    lu.assertEquals(maximum, 2)
+    lu.assertEquals(room:getCardArea(discard.id), Card.DiscardPile)
+
+    -- 回合结束清空历史：状态清零消失。
+    room:clearHistory(Player.HistoryTurn)
+    lu.assertNil(stateOf(p, "qiao_xuelu-turn"))
+
+    -- 覆盖同类正式来源：黄盖〖诈降〗在回合内显示剩余次数并随用【杀】扣减，回合外仅显示 +1。
+    T.installDualGenerals(room, target, { main = "qiao_heg__wu004", deputy = "qiao_test__wu_2", kingdom = "wu" })
+    room:loseHp(target, 1, "test")
+    lu.assertEquals(stateOf(target, "qiao_wu004_zhaxiang_times-turn").value, "+1")
+    room.current, target.phase = target, Player.Play
+    lu.assertEquals(stateOf(target, "qiao_wu004_zhaxiang_times-turn").value, "剩2")
+    local hgSlash = give(room, target, "slash", Card.Spade)
+    FkTest.setNextReplies(p, { "__cancel" })
+    local hgIdle = room:handleUseCardReply(target, { card = hgSlash.id, targets = { p.id } })
+    room:useCard(hgIdle)
+    lu.assertEquals(stateOf(target, "qiao_wu004_zhaxiang_times-turn").value, "剩1")
+    room:clearHistory(Player.HistoryPhase)
+    lu.assertEquals(target:usedCardTimes("slash", Player.HistoryTurn), 1)
+    lu.assertEquals(stateOf(target, "qiao_wu004_zhaxiang_times-turn").value, "剩2")
+    target.phase = Player.Finish
+    lu.assertEquals(stateOf(target, "qiao_wu004_zhaxiang_times-turn").value, "+1")
+    room:clearHistory(Player.HistoryTurn)
+    lu.assertNil(stateOf(target, "qiao_wu004_zhaxiang_times-turn"))
+  end)
+end
+
+function Testqiao_buchen_lower:testTusheTracksPlayPhaseOrdinalAndDrawsOnceForMatchingTargetCount()
+  play("am_qunhan068", function(room, p, a, b)
+    local client_room = __dofile("../../../tests/support/client_room.lua")
+    local QiaoClient = require "packages.qiao.pkg.qiao_mode.client"
+    local c = room.players[4]
+    for _, who in ipairs({ a, b, c }) do who:throwAllCards("he") end
+    p:throwAllCards("he")
+
+    local function phaseCountState()
+      local found
+      client_room.run(room, function(clients)
+        local client = QiaoClient:new(ClientInstance.client)
+        client.players = clients
+        local savedSelf = Self
+        Self = clients[1]
+        found = table.find(client:skillStates(p.id), function(entry) return entry.id == "card_count" end)
+        Self = savedSelf
+      end)
+      return found
+    end
+
+    -- 准备阶段用牌不计入出牌阶段序号，且出牌阶段外不显示阶段计数。
+    local startPhase = GameEvent.Phase:create(PhaseData:new { who = p, reason = "game_rule", phase = Player.Start })
+    function startPhase:main()
+      p.phase = Player.Start
+      room:broadcastProperty(p, "phase")
+      p.hp = math.max(1, p.maxHp - 1)
+      room:useCard { from = p, tos = { p }, card = give(room, p, "peach") }
+      lu.assertEquals(p:getMark("qiao_card_use_count-phase"), 0)
+      lu.assertNil(phaseCountState())
+    end
+    startPhase:exec()
+
+    -- 进入真实出牌阶段：从 0 开始显示，依次计第 1、2、3 张牌。
+    local playPhase = GameEvent.Phase:create(PhaseData:new { who = p, reason = "game_rule", phase = Player.Play })
+    function playPhase:main()
+      p.phase = Player.Play
+      room:broadcastProperty(p, "phase")
+      lu.assertEquals(phaseCountState().value, "0")
+
+      -- 第 1 张牌指定 2 名目标（序号 1 ~= 目标数 2）：不触发图射。
+      local c1 = give(room, p, "amazing_grace")
+      T.withSkillRequests(room, "qiao__skill_am_qunhan068_2", {
+        askToSkillInvoke = function() error("第1张牌指定多名目标不应触发图射") end,
+      }, function()
+        FkTest.setNextReplies(p, { "__cancel" })
+        room:useCard { from = p, tos = { a, b }, card = c1 }
+      end)
+      lu.assertEquals(phaseCountState().value, "1")
+
+      -- 第 2 张牌指定 1 名目标（序号 2 ~= 目标数 1）：不触发图射。
+      local c2 = give(room, p, "slash")
+      T.withSkillRequests(room, "qiao__skill_am_qunhan068_2", {
+        askToSkillInvoke = function() error("第2张牌指定1名目标不应触发图射") end,
+      }, function()
+        FkTest.setNextReplies(a, { "__cancel" })
+        room:useCard { from = p, tos = { a }, card = c2 }
+      end)
+      lu.assertEquals(phaseCountState().value, "2")
+
+      -- 第 3 张牌指定 3 名目标（序号 3 == 目标数 3）：仅在首次指定目标后询问 1 次并摸 3 张牌。
+      local c3 = give(room, p, "archery_attack")
+      local invokes = 0
+      local beforeHand = p:getHandcardNum()
+      T.withSkillRequests(room, "qiao__skill_am_qunhan068_2", {
+        askToSkillInvoke = function()
+          invokes = invokes + 1
+          return true
+        end,
+      }, function()
+        for _, target in ipairs({ a, b, c }) do FkTest.setNextReplies(target, { "__cancel" }) end
+        room:useCard { from = p, tos = { a, b, c }, card = c3 }
+      end)
+      lu.assertEquals(invokes, 1, "多目标牌指定目标后只触发一次图射")
+      lu.assertEquals(p:getHandcardNum(), beforeHand - 1 + 3)
+      lu.assertEquals(phaseCountState().value, "3")
+    end
+    playPhase:exec()
+
+    -- 出牌阶段结束自动清零，再次进入出牌阶段从 0 重新计数。
+    lu.assertEquals(p:getMark("qiao_card_use_count-phase"), 0)
+    lu.assertNil(phaseCountState())
+    local secondPlay = GameEvent.Phase:create(PhaseData:new { who = p, reason = "game_rule", phase = Player.Play })
+    function secondPlay:main()
+      p.phase = Player.Play
+      room:broadcastProperty(p, "phase")
+      lu.assertEquals(phaseCountState().value, "0")
+    end
+    secondPlay:exec()
+  end)
+end
+
+function Testqiao_buchen_lower:testBaolieDoesNotBypassSlashWhileHidden()
+  local room = FkTest.room
+  local p, target = room.players[1], room.players[2]
+  FkTest.runInRoom(function()
+    T.installBlankGenerals(room, {"wei", "wei", "shu", "wu", "han", "jin", "qun", "qun"})
+    T.installDualGenerals(room, p, {
+      main = "qiao_heg__shuwei041", deputy = "qiao_test__wei_2", kingdom = "wei",
+    })
+    p:hideGeneral(false)
+    p:hideGeneral(true)
+    room:setPlayerProperty(p, "kingdom", "unknown")
+    room:setPlayerMark(p, "__heg_kingdom", "wei")
+    room:setPlayerMark(p, "hasShownMainGeneral", 0)
+    p.phase, room.current = Player.Play, p
+    p.hp, target.hp = 4, 4
+    p.cardUsedHistory["slash"] = { 1, 1, 1, 1 }
+    local slash = room:printCard("qiao__slash", Card.Spade, 9)
+    room:obtainCard(p, slash, false, fk.ReasonJustMove)
+    p:prelightSkill("qiao__skill_shuwei041_1", true)
+    lu.assertTrue(p:hasSkill("qiao__skill_shuwei041_1"))
+    lu.assertFalse(p:hasShownSkill("qiao__skill_shuwei041_1"))
+    lu.assertFalse(p:canUse(slash), "暗置且仅预亮的豹烈不能绕过出杀次数")
+    lu.assertFalse(p:canUseTo(slash, target), "暗置且仅预亮的豹烈不能绕过距离")
+    p:revealGeneral(false)
+    lu.assertTrue(p:hasShownSkill("qiao__skill_shuwei041_1"))
+    lu.assertTrue(p:canUse(slash), "明置豹烈应允许对体力不小于自己的目标出杀")
+  end)
+end
+
+local function checkYongyiPosition(guanxingDeputy)
+  local finished = false
+  play("hanjin058", function(room, huyan, target)
+    local name, root = "qiao__skill_hanjin058_2", Fk.skills["qiao__skill_shu004_1"]
+    T.installDualGenerals(room, target, {
+      main = guanxingDeputy and "qiao_test__shu_1" or "qiao_heg__shu004",
+      deputy = guanxingDeputy and "qiao_heg__shu004" or "qiao_test__shu_2",
+    })
+    target:hideGeneral(guanxingDeputy)
+    T.withSkillRequests(room, name, {
+      askToChoosePlayers = function() return {target} end,
+      askToChoice = function() return "qiao_yongyi_hide" end,
+    }, function() room:damage{from = target, to = huyan, damage = 1} end)
+    local forbidden = guanxingDeputy and "m" or "d"
+    lu.assertEquals(target:getTableMark("RevealProhibited-turn"), {forbidden})
+    local ai = require "packages.qiao.pkg.qiao_mode.ai.reactive_reveal"
+    local effect = table.find(root:getSkeleton().effects, function(e) return e.event == fk.EventPhaseStart end)
+    target:prelightSkill(root, true)
+    target.phase = Player.Start
+    lu.assertTrue(target:prohibitReveal(not guanxingDeputy))
+    lu.assertFalse(target:prohibitReveal(guanxingDeputy))
+    local client = __dofile("../../../tests/support/client_room.lua")
+    client.run(room, function(players)
+      lu.assertFalse(players[target.seat]:prohibitReveal(guanxingDeputy))
+      lu.assertTrue(players[target.seat]:prohibitReveal(not guanxingDeputy))
+    end)
+    lu.assertTrue(ai.canReveal(target, root))
+    lu.assertTrue(effect:triggerable(nil, target, target, {}))
+    room:setPlayerMark(target, MarkEnum.RevealProhibited, {guanxingDeputy and "d" or "m"})
+    lu.assertFalse(ai.canReveal(target, root))
+    lu.assertFalse(effect:triggerable(nil, target, target, {}))
+    finished = true
+  end)
+  lu.assertTrue(finished)
+end
+
+function Testqiao_buchen_lower:testYongyiBansOnlyDeputyAndAllowsMainGuanxing()
+  checkYongyiPosition(false)
+end
+
+function Testqiao_buchen_lower:testYongyiBansOnlyMainAndAllowsDeputyGuanxing()
+  checkYongyiPosition(true)
 end
 
 return {name = "qiao_buchen_lower"}

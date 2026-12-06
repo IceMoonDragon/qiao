@@ -14,6 +14,7 @@ local SkillSources = require "packages.qiao.pkg.qiao_mode.rules.skill_sources"
 local Ci = require "packages.qiao.pkg.qiao_generals.util.jin_ci"
 local Dying = require "packages.qiao.pkg.qiao_generals.util.qun_dying"
 local Formation = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_formation"
+local Manoeuvre = require "packages.qiao.pkg.qiao_zongheng.manoeuvre"
 
 local M = {}
 
@@ -30,14 +31,41 @@ M.LABELS = LABELS
 local DISPLAY_NAME_SOURCES = {
   ["#qiao_jin017_cruise"] = "qiao__skill_jin017_2",
   qiao__han019_1_rule = "qiao__skill_han019_1",
+  qiao__jin_adaptation_rule = "qiao__skill_jin015_1",
   [Wu.RULE] = Wu.FLAG,
   qiao__wei023_hengjiang_rule = "qiao__skill_wei023_1",
   qiao__wu020_pojun_rule = "qiao__skill_wu020_2",
+  qiao__jin_deck_rule = "qiao__skill_jin009_1",
   qiao__wu_turn_effects = "qiao__skill_wu014_1",
   ["@@qiao_bazhen_viewas"] = "qiao__retinue_skill_bazhenbing_viewas",
   ["@[qiao_bingzhou_pairs]"] = "qiao__retinue_skill_bingzhou_distance",
   [Formation.FEIYING_LAYERS_MARK] = Formation.FEIYING_SKILL,
 }
+
+-- 同一骨架可承接多个武将的后续效果。禁止技按实际来源显示，保留其他效果的名称。
+local PROHIBIT_NAME_SOURCES = {
+  qiao__wu_turn_effects = "qiao__skill_wu012_1",
+  qiao__shu019_qianxi_rule = "qiao__skill_shu019_2",
+  qiao__jin_sources_rule = "qiao__skill_jin016_1",
+  qiao__blade_rule = "qiao__blade_skill",
+  qiao__quan_rules = "command4",
+  ["#command_skill"] = "command4",
+}
+
+-- 仅在实际禁止效果命中后取显示名。直接注册的装备效果也携带自己的骨架。
+function M.prohibitionSource(effect, player)
+  local SP = require "packages.qiao.pkg.qiao_sp.common"
+  if SP.PROHIBIT_SOURCES[effect.name] then
+    return SP.PROHIBIT_SOURCES[effect.name]
+  end
+  local skeleton = effect:getSkeleton()
+  local name = skeleton and skeleton.name or effect.name
+  if name == Manoeuvre.rule then
+    local source = player:getMark(Manoeuvre.handBanSource)
+    return source ~= 0 and source or "qiao__skill_wu089_2"
+  end
+  return PROHIBIT_NAME_SOURCES[name] or effect.name
+end
 
 -- 用于幂等：并行维护处若已经给同一骨架加过标签，不重复包裹。
 local MARKER = "qiaoSourceLabel"
@@ -98,9 +126,14 @@ function M.register(retinues)
     local skeleton = Fk.skill_skels[key]
     -- The engine snapshots these names before postLoad. They can also show
     -- up in the trigger-order chooser when two effects can resolve together.
-    for _, effect in ipairs(skeleton and skeleton.effect_names or {}) do
+    local prohibitSource = PROHIBIT_NAME_SOURCES[key]
+    for index, effect in ipairs(skeleton and skeleton.effect_names or {}) do
       local previous = Fk:translate(effect, "zh_CN")
-      if previous == key or previous == effect then translations[effect] = label end
+      if prohibitSource and skeleton.effects[index]:isInstanceOf(ProhibitSkill) then
+        translations[effect] = Fk:translate(prohibitSource, "zh_CN")
+      elseif previous == key or previous == effect then
+        translations[effect] = label
+      end
     end
   end
   for key, name in pairs(DISPLAY_NAME_SOURCES) do
@@ -138,6 +171,29 @@ function M.register(retinues)
     end
     if name == "qiao__skill_wu019_2" then
       return (text:gsub("<孤军→获得或消耗一枚阴阳鱼标记>", "&lt;孤军→获得或消耗一枚阴阳鱼标记&gt;"))
+    end
+    if name == "qiao__skill_wu061_1" then
+      return (text:gsub("<孤军>", "&lt;孤军&gt;"))
+    end
+    if name == "qiao__skill_jin043_2" then
+      return (text:gsub("<助战→执行两项>", "&lt;助战→执行两项&gt;"))
+    end
+    if name == "qiao__skill_shu039_1" then
+      return (text:gsub("<残躯→伤害%+1>", "&lt;残躯→伤害+1&gt;"))
+    end
+    if name == "qiao__skill_shu039_2" then
+      return (text:gsub("<残躯>", "&lt;残躯&gt;"))
+    end
+    if name == "qiao__skill_shu042_1" then
+      text = text:gsub("<助战→需先弃置一张基本牌才能响应>", "&lt;助战→需先弃置一张基本牌才能响应&gt;")
+      return (text:gsub("<助战>", "&lt;助战&gt;"))
+    end
+    if name == "qiao__skill_shu042_2" then
+      return (text:gsub("<助战>", "&lt;助战&gt;"))
+    end
+    if name == "qiao__skill_jin046_1" then
+      text = text:gsub("<富甲>", "&lt;富甲&gt;")
+      return (text:gsub("<空巢>", "&lt;空巢&gt;"))
     end
     return text
   end

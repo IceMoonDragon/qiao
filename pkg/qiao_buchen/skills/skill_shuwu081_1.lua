@@ -1,18 +1,18 @@
 local M = require "packages.qiao.pkg.qiao_buchen.middle.common"
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local skill = fk.CreateSkill { name = "qiao__skill_shuwu081_1", tags = { Skill.Compulsory } }
 skill.qiaoImplemented = true
 
-local mark = "qiao_weigu_suits-turn"
 local function resolve(self, event, target, p, data)
-  local canDiscard = table.find(p:getCardIds("he"), function(id)
-    return not p:prohibitDiscard(id)
-  end)
+  local payment = {min_num = 1, max_num = 1, include_equip = true, skill_name = skill.name,
+    discard_mode = "cost", cancelable = false, prompt = "#qiao_weigu-discard"}
+  local canDiscard = Discard.check(p, payment).executable
   local ids
   if
     canDiscard
-    and p.room:askToChoice(p, { choices = { "draw1", "discard1" }, skill_name = skill.name }) == "discard1"
+    and p.room:askToChoice(p, { choices = { "draw1", "discard1" }, skill_name = skill.name, prompt = "#qiao_weigu-choice" }) == "discard1"
   then
-    ids = M.discard(p, skill.name, 1)
+    ids = p.room:askToDiscard(p, payment)
   else
     ids = p:drawCards(1, skill.name)
     if #ids > 0 and M.present(p) then
@@ -25,7 +25,7 @@ local function resolve(self, event, target, p, data)
       return
     end
     for _, to in ipairs({ data.from, data.to }) do
-      p.room:addTableMarkIfNeed(to, mark, suit)
+      p.room:addTableMarkIfNeed(to, M.WEIGU_SUITS, suit)
     end
   end
 end
@@ -43,7 +43,7 @@ skill:addEffect(fk.TargetConfirmed, {
 })
 skill:addEffect("prohibit", {
   prohibit_use = function(self, p, card)
-    return table.contains(p:getTableMark(mark), card.suit)
+    return table.contains(p:getTableMark(M.WEIGU_SUITS), card.suit)
   end,
 })
 

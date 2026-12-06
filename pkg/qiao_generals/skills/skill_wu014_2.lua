@@ -11,6 +11,8 @@ local skill = fk.CreateSkill {
 skill.qiaoImplemented = true
 
 local HAOSHI = "qiao__skill_wu014_1"
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
+local payment = {include_equip = true, skill_name = skill.name, discard_mode = "cost"}
 local EXPIRY = "qiao__wu_dimeng_expiry"
 local GRANT_MARK = "qiao_wu_dimeng_granted"
 
@@ -29,17 +31,22 @@ local function others(player)
 end
 
 local function canDiscard(player, id)
-  return table.contains(player:getCardIds("he"), id) and not player:prohibitDiscard(id)
+  return table.contains(Discard.discardableCards(player, payment), id)
 end
 
 local function discardableCount(player)
-  return #table.filter(player:getCardIds("he"), function(id)
-    return not player:prohibitDiscard(id)
-  end)
+  return Discard.discardableCount(player, payment)
 end
 
 local function handGap(a, b)
   return math.abs(a:getHandcardNum() - b:getHandcardNum())
+end
+
+skill.qiaoSelectionCardMinimum = function(_, targets)
+  if #targets ~= 2 then return 0 end
+  local room = Fk:currentRoom()
+  local first, second = room:getPlayerById(targets[1]), room:getPlayerById(targets[2])
+  return first and second and handGap(first, second) or 0
 end
 
 local function canPay(a, b, minCards, maxCards)
@@ -65,6 +72,7 @@ skill:addEffect("active", {
   min_card_num = 0,
   max_card_num = function(self, player) return discardableCount(player) end,
   include_equip = true,
+  expand_pile = Discard.discardSkillPile,
   max_phase_use_time = 1,
   card_filter = function(self, player, to_select, selected, targets)
     if not canDiscard(player, to_select) then return false end
@@ -98,12 +106,7 @@ skill:addEffect("active", {
     local diff = math.abs(beforeA - beforeB)
     local costCards = effect.cards or {}
     if #costCards ~= diff then return end
-    local seen = {}
-    for _, id in ipairs(costCards) do
-      if seen[id] or not canDiscard(player, id) then return end
-      seen[id] = true
-    end
-    if #costCards > 0 then room:throwCard(costCards, skill.name, player, player) end
+    if diff > 0 and not Discard.payDiscardCost(player, costCards, payment) then return end
     if player.dead or a.dead or b.dead or a:isRemoved() or b:isRemoved() then return end
 
     room:swapAllCards(player, { a, b }, skill.name)

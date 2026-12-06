@@ -1,3 +1,4 @@
+local Placement = require "packages.qiao.pkg.qiao_mode.rules.mount_placement"
 local skill = fk.CreateSkill { name = "qiao__skill_jinqun078_1", tags = { Skill.Compulsory } }
 skill.qiaoImplemented = true
 local function equipments(room, data, p)
@@ -36,6 +37,7 @@ local function discardEquip(p, n)
         max = n,
         cancelable = false,
         skill_name = skill.name,
+        prompt = "#qiao_kongyin-discard:::" .. skill.name .. ":" .. n,
       }
     )
   end
@@ -62,8 +64,8 @@ skill:addEffect(fk.AfterCardsMove, {
         )
       end
       if not table.removeOne(ids, id) then break end
-      if room:getCardArea(id) == Card.DiscardPile and p:canMoveCardIntoEquip(id, true) then
-        room:moveCardIntoEquip(p, id, skill.name, true, p)
+      if room:getCardArea(id) == Card.DiscardPile then
+        Placement.put(room, p, id, skill.name, p)
       end
       ids = table.filter(ids, function(i) return room:getCardArea(i) == Card.DiscardPile end)
     end

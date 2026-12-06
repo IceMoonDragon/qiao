@@ -10,6 +10,7 @@ local M = {}
 
 M.RULE_SKILL = "#qiao_commander_rule"
 M.ABILITY_SKILL = "qiao_commander_ability"
+M.DESCRIPTION_MARK = "qiao_commander_descriptions"
 M.SOURCE_MARK = "@[qiao_commander_sources]"
 M.COST_MARK = "qiao_commander_cost_skills"
 M.SOURCE_TAG = "qiao_commander_sources"
@@ -39,22 +40,26 @@ local function isUnknown(faction)
 end
 
 function M.factionOf(player)
-  if player == nil then return "unknown" end
-  if player.kingdom == "wild" then return player.role or "wild" end
-  return player.kingdom or "unknown"
-end
-
-function M.factionFromRaw(player, raw)
-  if raw == "wild" then return player.role or "wild" end
-  return raw or "unknown"
+  return player and H.getKingdom(player) or "unknown"
 end
 
 function M.registerCommander(general, spec)
   assert(type(general) == "string" and Fk.generals[general], "Unknown commander general: " .. tostring(general))
   assert(not M.retinues[general], "A commander cannot also be a retinue: " .. general)
   assert(type(spec) == "table", "Commander spec must be a table")
-  assert(type(spec.card) == "string" and spec.card ~= "",
-    "Commander must mark a card type: " .. tostring(spec.card))
+  local cards = {}
+  if type(spec.cards) == "table" and #spec.cards > 0 then
+    for _, cardName in ipairs(spec.cards) do
+      assert(type(cardName) == "string" and cardName ~= "",
+        "Commander must mark a card type: " .. tostring(cardName))
+      table.insertIfNeed(cards, cardName)
+    end
+  else
+    assert(type(spec.card) == "string" and spec.card ~= "",
+      "Commander must mark a card type: " .. tostring(spec.card))
+    table.insert(cards, spec.card)
+  end
+  local primaryCard = spec.card or cards[1]
   assert(type(spec.retinues) == "table" and #spec.retinues > 0,
     "Commander must provide at least one retinue")
   local retinues = {}
@@ -62,10 +67,11 @@ function M.registerCommander(general, spec)
     assert(M.retinues[name], "Unknown retinue general: " .. tostring(name))
     table.insertIfNeed(retinues, name)
   end
-  local card_text = spec.card_text or translate(spec.card)
+  local card_text = spec.card_text or table.concat(table.map(cards, translate), "/")
   local data = {
     general = general,
-    card = spec.card,
+    card = primaryCard,
+    cards = cards,
     suit = spec.suit,
     bypass_distances = spec.bypass_distances == true,
     adaptation = table.clone(spec.adaptation or {}),
@@ -119,6 +125,31 @@ end
 
 function M.isCommander(name)
   return type(name) == "string" and M.commanders[name] ~= nil
+end
+
+function M.sourceCards(spec)
+  if spec == nil then return {} end
+  if type(spec.cards) == "table" and #spec.cards > 0 then return spec.cards end
+  if type(spec.card) == "string" and spec.card ~= "" then return { spec.card } end
+  return {}
+end
+
+function M.sourceAcceptsCard(spec, cardName)
+  return type(cardName) == "string" and table.contains(M.sourceCards(spec), cardName)
+end
+
+function M.parseEntryKey(entryKey)
+  if type(entryKey) ~= "string" or entryKey == "" then return nil, nil end
+  local direct = M.commanders[entryKey]
+  if direct ~= nil then return entryKey, direct.card end
+  local general, cardName = entryKey:match("^([^|]+)|(.+)$")
+  if general ~= nil and cardName ~= nil then
+    local spec = M.commanders[general]
+    if spec ~= nil and M.sourceAcceptsCard(spec, cardName) then
+      return general, cardName
+    end
+  end
+  return nil, nil
 end
 
 --- 偏将（限一翼从）的全场唯一取得记录。返回 偏将名 -> 取得者信息。
@@ -262,6 +293,7 @@ function M.ensureSource(room, general)
     source = {
       general = general,
       card = spec.card,
+      cards = table.simpleClone(M.sourceCards(spec)),
       retinues = table.simpleClone(spec.retinues),
       limited = spec.limited == true,
       factions = {},
@@ -305,7 +337,6 @@ function M.sourceAuthorizedFor(room, source, player)
   local holder = room:getPlayerById(source.holder_id or 0)
   if holder == nil or player == nil or player.dead then return false end
   if isUnknown(M.factionOf(player)) then return false end
-  if holder == player then return true end
   return H.compareKingdomWith(holder, player)
 end
 
@@ -313,14 +344,6 @@ function M.markSources(player)
   local mark = player and player:getMark(M.SOURCE_MARK)
   if type(mark) ~= "table" then return {} end
   return table.simpleClone(mark)
-end
-
-function M.addSourceFaction(source, faction)
-  if not isUnknown(faction) then source.factions[faction] = true end
-end
-
-function M.removeSourceFaction(source, faction)
-  if not isUnknown(faction) then source.factions[faction] = nil end
 end
 
 --- 取得某势力可由所有已提供兵种的统领来源获得的兵种（去重、保持登记顺序）。
@@ -378,8 +401,9 @@ function M.refreshAvailability(room)
     local used = M.usedLimitedRetinues(room)
     for key, source in pairs(M.getSources(room)) do
       local active = M.sourceAuthorizedFor(room, source, player)
-      if active or source.factions[faction] then
-        local retinues = table.filter(source.retinues, function(name)
+      local hasRetinues = source.factions[faction]
+      if active or hasRetinues then
+        local retinues = table.filter(hasRetinues and source.retinues or {}, function(name)
           return M.retinueAllowed(room, name) and (not M.isLimitedRetinue(name) or not used[name])
         end)
         table.insert(descriptions, { key = key, retinues = retinues,
@@ -387,7 +411,7 @@ function M.refreshAvailability(room)
       end
     end
     table.sort(descriptions, function(a, b) return a.key < b.key end)
-    PublicState.setPlayerMark(room, player, "qiao_commander_descriptions", #descriptions > 0 and descriptions or 0)
+    PublicState.setPlayerMark(room, player, M.DESCRIPTION_MARK, #descriptions > 0 and descriptions or 0)
     local hasAbility = player:hasSkill(M.ABILITY_SKILL, true, true)
     if #list > 0 and not hasAbility then
       M.grantAbility(player)
@@ -424,22 +448,43 @@ function M.checkCost(player, deputy, check)
   return Cost.checkWithout(player, Cost.excludedSkills(player.room, player, deputy), check)
 end
 
+function M.validUse(room, player, use, policy, validateTargets)
+  if use.card.is_passive then
+    return not player:prohibitUse(use.card) and not player:prohibitResponse(use.card)
+  end
+  if not player:canUse(use.card, use.extra_data) then return false end
+  if not validateTargets and #(use.tos or {}) == 0 then return true end
+  local targets = require "packages.qiao.pkg.qiao_mode.rules.card_use_targets"
+  if not policy then return targets.validSelection(room, player, use) end
+  return targets.validateTargets(room, player, use, policy, "selection")
+end
+
 -- Public, room-specific source data is synchronized by refreshAvailability.
 -- Client descriptions never inspect server-only source tags.
 function M.describeSource(key, retinues, active, lang, abilityOnly)
-  local spec = M.commanders[key]
+  local general = M.parseEntryKey(key) or key
+  local spec = M.commanders[general]
   if spec == nil then return "" end
-  local name = Fk:translate(key, lang)
-  local card = spec.card_text or Fk:translate(spec.card, lang)
+  local name = Fk:translate(general, lang)
+  local cards = M.sourceCards(spec)
+  local cardPhrase
+  if #cards > 1 then
+    local labels = table.map(cards, function(cardName)
+      return "【" .. Fk:translate(cardName, lang) .. "】"
+    end)
+    cardPhrase = table.concat(labels, "或")
+  else
+    cardPhrase = "【" .. (spec.card_text or Fk:translate(spec.card, lang)) .. "】"
+  end
   if abilityOnly then
-    return "移除一张不为" .. name .. "的武将牌，视为使用【" .. card .. "】。"
+    return "移除一张不为" .. name .. "的武将牌，视为使用" .. cardPhrase .. "。"
   end
   local text = name .. "："
   if active ~= false then
-    text = text .. "若你没有士兵，你可以移除一张不为" .. name .. "的武将牌，视为使用【" .. card .. "】。"
+    text = text .. "若你没有士兵，你可以移除一张不为" .. name .. "的武将牌，视为使用" .. cardPhrase .. "。"
     if spec.limited then text = text .. "此统领能力每局所有角色合计限一次。" end
   else
-    text = text .. "当前不能借助" .. name .. "的统领能力使用【" .. card .. "】。"
+    text = text .. "当前不能借助" .. name .. "的统领能力使用" .. cardPhrase .. "。"
   end
   local names = table.map(retinues or {}, function(id) return "「" .. Fk:translate(id, lang) .. "」" end)
   if #names == 1 then
@@ -458,7 +503,7 @@ function M.describeSource(key, retinues, active, lang, abilityOnly)
 end
 
 function M.description(player, key, lang, abilityOnly)
-  local entries = player and player:getMark("qiao_commander_descriptions") or 0
+  local entries = player and player:getMark(M.DESCRIPTION_MARK) or 0
   local lines = {}
   for _, entry in ipairs(type(entries) == "table" and entries or {}) do
     if key == nil or key == entry.key then
@@ -508,11 +553,15 @@ local function sourceHasCostForUI(player, key)
   return M.commanders[key] ~= nil
 end
 
-function M.abilityLabel(key)
-  local spec = M.commanders[key]
-  if spec == nil then return key end
-  local label = Fk:translate(key) .. "·" .. (spec.card_text or Fk:translate(spec.card))
-  if M.isLimitedSource({ general = key }) then label = label .. "（限一）" end
+function M.abilityLabel(entryKey)
+  local general, cardName = M.parseEntryKey(entryKey)
+  local spec = general and M.commanders[general] or nil
+  if spec == nil then return entryKey end
+  local cardLabel = #M.sourceCards(spec) > 1
+    and Fk:translate(cardName)
+    or (spec.card_text or Fk:translate(spec.card))
+  local label = Fk:translate(general) .. "·" .. cardLabel
+  if M.isLimitedSource({ general = general }) then label = label .. "（限一）" end
   return label
 end
 
@@ -526,15 +575,20 @@ function M.availableSourceEntries(player, mode)
   local entries = {}
   for _, key in ipairs(M.markSources(player)) do
     local spec = M.commanders[key]
-    if spec ~= nil and Fk.all_card_types[spec.card] ~= nil
-      and sourceHasCostForUI(player, key) then
-      local card = M.viewAsCardForClient(player, key)
-      if sourceCardUsable(player, card, mode) then
-        table.insert(entries, {
-          key = key,
-          label = M.abilityLabel(key),
-          limited = M.isLimitedSource({ general = key }),
-        })
+    if spec ~= nil and sourceHasCostForUI(player, key) then
+      local cards = M.sourceCards(spec)
+      for _, cardName in ipairs(cards) do
+        if Fk.all_card_types[cardName] ~= nil then
+          local entryKey = #cards > 1 and (key .. "|" .. cardName) or key
+          local card = M.viewAsCardForClient(player, entryKey)
+          if sourceCardUsable(player, card, mode) then
+            table.insert(entries, {
+              key = entryKey,
+              label = M.abilityLabel(entryKey),
+              limited = M.isLimitedSource({ general = key }),
+            })
+          end
+        end
       end
     end
   end
@@ -551,12 +605,13 @@ end
 --- 来源标记在 UI 中隐藏，但 Player:getMark 仍保留列表。不能读取服务端房间
 --- tag。服务端会在 before_use 中重新核验。
 function M.viewAsCardForClient(player, sourceKey)
-  local spec = M.commanders[sourceKey]
-  if spec == nil or Fk.all_card_types[spec.card] == nil then return nil end
-  local card = Fk:cloneCard(spec.card, spec.suit)
+  local general, cardName = M.parseEntryKey(sourceKey)
+  local spec = general and M.commanders[general] or nil
+  if spec == nil or cardName == nil or Fk.all_card_types[cardName] == nil then return nil end
+  local card = Fk:cloneCard(cardName, spec.suit)
   if #spec.adaptation > 0 then Adaptation.setCardEntries(card, spec.adaptation) end
   card.skillName = M.ABILITY_SKILL
-  card:setMark(M.CARD_SOURCE_MARK, sourceKey)
+  card:setMark(M.CARD_SOURCE_MARK, general)
   return card
 end
 
@@ -573,9 +628,8 @@ function M.costCandidates(player, source)
   for _, isDeputy in ipairs({ false, true }) do
     local general = positionName(player, isDeputy)
     if type(general) == "string" and general ~= "" and not M.isSoldier(general)
-      -- 君主武将牌不能被选择或实际移除，包括作为统领能力的代价；另一位置
-      -- 仍按其自身条件判断。暗置时按实际牌身份排除。
-      and not Exchange.isLordPosition(player, isDeputy) then
+      -- 君主无论明暗、野心家专属牌已经明置时都不能支付移将代价。
+      and not Exchange.isRemovalProtected(player, isDeputy) then
       -- 代价不得是本次提供能力的统领本身；自己的其他统领可以作为代价。
       if not (source.holder_id == player.id and source.general == general) then
         table.insert(result, isDeputy)
@@ -720,7 +774,8 @@ function M.flushConversions(room)
 end
 
 function M.buildViewAsCard(player, sourceKey)
-  local source = M.source(player.room, sourceKey)
+  local general = M.parseEntryKey(sourceKey)
+  local source = general and M.source(player.room, general) or nil
   if source == nil or not M.sourceAuthorizedFor(player.room, source, player) then return nil end
   if M.hasSoldier(player) then return nil end
   return M.viewAsCardForClient(player, sourceKey)
@@ -746,36 +801,37 @@ function M.payCost(player, source, isDeputy)
   return true
 end
 
-function M.onGeneralShown(room, player, data)
-  local names = {}
-  if type(data) == "table" then
-    if data.m then table.insert(names, data.m) end
-    if data.d then table.insert(names, data.d) end
+-- 明置入场只为当前势力增加翼从效果。持续明置的牌改属另一势力时，
+-- 只迁移它在上一个势力的登记，保留这张牌以往暗置时留下的登记。
+local function trackRevealedCommander(room, holder, general, faction)
+  if not M.isCommander(general) then return end
+  local source = M.ensureSource(room, general)
+  if source.revealed and source.last_faction == faction and source.holder_id == holder.id then return end
+  if source.revealed and source.last_faction and source.last_faction ~= faction then
+    source.factions[source.last_faction] = nil
   end
-  for _, general in ipairs(names) do
-    if M.isCommander(general) then
-      local source = M.ensureSource(room, general)
-      source.holder_id = player.id
-      source.revealed = true
-      source.removed = false
-      local faction = M.factionOf(player)
-      if not isUnknown(faction) then
-        source.factions[faction] = true
-        source.last_faction = faction
-      end
-      -- 暗置期间改势力未迁移时，明置后新旧势力均保有该来源。
-      for registered in pairs(source.factions) do queueConversion(room, registered) end
-    end
-  end
-  -- 普通武将明置也会使角色取得确定势力；带白板士兵加入势力时立即转换。
+  source.holder_id = holder.id
+  source.revealed = true
+  source.removed = false
+  source.last_faction = faction
+  source.factions[faction] = true
+  queueConversion(room, faction)
+end
+
+-- 在明置、变更武将、交换或势力变更完成后，读取角色实际公开的两个位置。
+-- 建国和君主死亡转野的批量入口可在所有角色登记完毕后统一转换。
+function M.queueFactionChange(room, player)
   local faction = M.factionOf(player)
-  if not isUnknown(faction) then
-    queueConversion(room, nil, player, false)
-    queueConversion(room, nil, player, true)
-  end
-  -- 同一明置事件中的全部位置统一按行动顺序结算。
+  if player.dead or isUnknown(faction) then return end
+  trackRevealedCommander(room, player, player.general, faction)
+  trackRevealedCommander(room, player, player.deputyGeneral, faction)
+  queueConversion(room, nil, player, false)
+  queueConversion(room, nil, player, true)
+end
+
+function M.onPublicGeneralsChanged(room, player)
+  M.queueFactionChange(room, player)
   M.flushConversions(room)
-  M.refreshAvailability(room)
 end
 
 function M.onGeneralHidden(room, player, general)
@@ -815,29 +871,14 @@ end
 
 function M.onAfterPropertyChange(room, player, data)
   local results = data and data.results or {}
-  local kingdomChange = results.kingdomChange
-  if kingdomChange then
-    local oldFaction = M.factionFromRaw(player, kingdomChange[1])
-    local newFaction = M.factionOf(player)
-    if not isUnknown(newFaction) then
-      for _, source in pairs(M.getSources(room)) do
-        if source.holder_id == player.id and source.revealed
-          and M.sourcePresent(source, player) then
-          if not isUnknown(oldFaction) and oldFaction ~= newFaction then
-            source.factions[oldFaction] = nil
-          end
-          source.factions[newFaction] = true
-          source.last_faction = newFaction
-          queueConversion(room, newFaction)
-        end
-      end
-    end
-    if not isUnknown(newFaction) then
-      -- 带白板士兵加入新势力；统领转入时上方已请求整个新势力。
-      queueConversion(room, nil, player, false)
-      queueConversion(room, nil, player, true)
+  for _, property in ipairs({ "generalChange", "deputyChange" }) do
+    local change = results[property]
+    local old = change and M.source(room, change[1])
+    if old and old.holder_id == player.id and not M.sourcePresent(old, player) then
+      old.revealed = false
     end
   end
+  if results.kingdomChange then M.queueFactionChange(room, player) end
 
   local generalChange = results.generalChange
   if generalChange and M.isBlankSoldier(generalChange[2]) then
@@ -855,51 +896,11 @@ end
 --- 交换来的白板士兵按“获得”处理，并在来源更新后统一转换。
 function M.onExchangeCompleted(room, context)
   if context == nil or context.sides == nil then return end
-  local sides = context.sides
-  local affected = {}
-  local function previousSide(general)
-    for _, side in ipairs(sides) do
-      if side.previous == general then return side end
-    end
+  for _, side in ipairs(context.sides) do
+    M.queueFactionChange(room, side.player)
   end
-  for _, side in ipairs(sides) do
-    local general = side.general
-    if M.isCommander(general) then
-      local oldSide = previousSide(general)
-      local oldFaction = oldSide and M.factionOf(oldSide.player) or nil
-      local newFaction = M.factionOf(side.player)
-      local source = M.ensureSource(room, general)
-      source.holder_id = side.player.id
-      source.removed = false
-      source.revealed = true
-      if oldFaction ~= nil and not isUnknown(oldFaction) and not isUnknown(newFaction)
-        and oldFaction ~= newFaction then
-        source.factions[oldFaction] = nil
-      end
-      if not isUnknown(newFaction) then
-        source.factions[newFaction] = true
-        affected[newFaction] = true
-      end
-      source.last_faction = newFaction
-    end
-  end
-
-  for _, source in pairs(M.getSources(room)) do
-    if source.revealed then
-      local holder = room:getPlayerById(source.holder_id or 0)
-      if not M.sourcePresent(source, holder) then source.revealed = false end
-    end
-  end
-
-  for _, entry in ipairs(context and context.obtained_soldiers or {}) do
-    if M.isBlankSoldier(entry.general) then
-      queueConversion(room, nil, entry.player, entry.isDeputy)
-    end
-  end
-  for faction in pairs(affected) do queueConversion(room, faction) end
   -- 来源全部就绪后，按同一行动顺序统一转换。
   M.flushConversions(room)
-  M.refreshAvailability(room)
 end
 
 function M.reset(room)

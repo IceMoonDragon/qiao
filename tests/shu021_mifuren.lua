@@ -1,6 +1,8 @@
 -- SHU021 糜夫人：闺秀、勇决及所授存嗣主流程。
 local support = __dofile("../../../tests/support/hegemony.lua")
 local skill_test = __dofile("../../../tests/support/skill_test.lua")
+local H = require "packages.hegemony.util"
+local MarkCards = require "packages.qiao.pkg.qiao_mode.rules.heg_mark_cards"
 
 local MIFUREN = "qiao_heg__shu021"
 local GUIXIU = "qiao__skill_shu021_1"
@@ -60,10 +62,32 @@ Testqiao_shu021_mifuren = {
 
 function Testqiao_shu021_mifuren:testFormalRegistrationAndGuixiuReveal()
   local room, player = FkTest.room, p(1)
+  local peer = fk.CreateSkill { name = "#test_guixiu_same_timing" }
+  local handAtPeer, choices
+  peer:addEffect(fk.GeneralRevealed, {
+    can_trigger = function(self, event, target, owner, data)
+      return target == player and owner == player and data.m == MIFUREN
+    end,
+    on_trigger = function()
+      handAtPeer = player:getHandcardNum()
+    end,
+  })
   inRoom(function()
     player:hideGeneral(false)
+    local probe = peer:createSkill()
+    for _, effect in ipairs(peer.effects) do Fk.skills[effect.name] = effect end
+    room:addSkill(probe)
     local before = #player:getCardIds("h")
-    player:revealGeneral(false)
+    skill_test.withSkillRequests(room, "trigger", {
+      askToChoices = function(self, who, params)
+        lu.assertIs(who, player)
+        choices = table.map(params.choices, function(choice) return Fk:translate(choice) end)
+        return { assert(table.find(params.choices,
+          function(choice) return Fk.skills[choice]:getSkeleton().name == peer.name end)) }
+      end,
+    }, function() player:revealGeneral(false) end)
+    lu.assertNotNil(table.find(choices or {}, function(choice) return choice == "闺秀" end))
+    lu.assertEquals(handAtPeer, before, "同级效果可以先于闺秀摸牌结算")
     lu.assertEquals(#player:getCardIds("h"), before + 2, "糜夫人将牌明置后摸2")
   end)
   lu.assertNotNil(Fk.generals[MIFUREN])
@@ -152,6 +176,31 @@ function Testqiao_shu021_mifuren:testCunsiSlashInsideTurnAndPeachOutsideTurn()
     end)
   end)
   lu.assertTrue(table.contains(player:getCardIds("h"), peach), "回合外使用桃后获得该桃")
+end
+
+function Testqiao_shu021_mifuren:testCunsiRecoversCompanionFromConvertedPeachOnce()
+  local room, owner, current = FkTest.room, p(1), p(2)
+  local card
+  inRoom(function()
+    room:setCurrent(current)
+    room:setPlayerProperty(owner, "hp", owner.maxHp - 1)
+    room:handleAddLoseSkills(owner, CUNSI, nil, false, true)
+    H.addHegMark(owner, "companion")
+    FkTest.setNextReplies(owner, {
+      { card = { skill = "companion_skill&", subcards = {} }, targets = { owner.id } },
+      "1",
+    })
+    local hand = owner:getHandcardNum()
+    local use = assert(room:askToUseCard(owner, { pattern = "peach", cancelable = true }))
+    card = use.card
+    lu.assertEquals(owner:getMark("@!!companion"), 0)
+    room:useCard(use)
+    lu.assertEquals(owner.hp, owner.maxHp)
+    lu.assertEquals(owner:getMark("@!!companion"), 1)
+    lu.assertEquals(owner:getHandcardNum(), hand)
+    lu.assertFalse(MarkCards.obtain(room, current, card))
+    lu.assertEquals(current:getMark("@!!companion"), 0)
+  end)
 end
 
 function Testqiao_shu021_mifuren:testGuixiuIndependentWindowsInOneTurn()

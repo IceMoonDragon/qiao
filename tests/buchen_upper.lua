@@ -1,5 +1,6 @@
 local support = __dofile("../../../tests/support/hegemony.lua")
 local T = __dofile("../../../tests/support/skill_test.lua")
+local SkillStatus = require "packages.qiao.pkg.qiao_mode.skill_status"
 Testqiao_buchen_upper = { setup = support.initQiaoRoom, tearDown = support.clearRoom }
 
 local function play(code, fn)
@@ -45,24 +46,64 @@ function Testqiao_buchen_upper:testJinquHandLimitAndExtraQizhiQuota()
   play("weijin053", function(room, p)
     local skill = "qiao__skill_weijin053_2"
     p:throwAllCards("h")
-    p.maxHp = 4
-    for i = 1, 4 do
+    p.maxHp = 3
+    for _ = 1, 4 do
       give(room, p, "slash")
     end
     local before = p:getMaxCards()
     p.phase = Player.Start
+    -- 摸牌后手牌比体力上限多三张，确认弃牌前应能看到下限和每张牌对应的加成。
     T.withSkillRequests(room, skill, {
       askToSkillInvoke = function() return true end,
       askToDiscard = function(_, who, params)
-        lu.assertEquals(params.min_num, 2)
-        local ids = { who:getCardIds("h")[1], who:getCardIds("h")[2] }
+        lu.assertEquals(params.min_num, 3)
+        lu.assertEquals(params.max_num, 6)
+        lu.assertFalse(params.cancelable)
+        lu.assertEquals(params.prompt, "#qiao__skill_weijin053_2-discard:::3")
+        local prompt = Fk:translate("#qiao__skill_weijin053_2-discard"):gsub("%%arg", "3")
+        lu.assertStrContains(prompt, "弃置至少 3 张手牌")
+        lu.assertStrContains(prompt, "〖奇制〗可发动次数和你的手牌上限各+1")
+        local ids = { who:getCardIds("h")[1], who:getCardIds("h")[2], who:getCardIds("h")[3] }
         room:throwCard(ids, skill, who, who)
         return ids
       end,
     }, function() room.logic:trigger(fk.EventPhaseStart, p, { phase = Player.Start }) end)
-    lu.assertEquals(p:getHandcardNum(), 4)
-    lu.assertEquals(p:getMaxCards(), before + 2)
-    lu.assertEquals(p:getMark("qiao_jinqu-turn"), 2)
+    lu.assertEquals(p:getHandcardNum(), 3)
+    lu.assertEquals(p:getMaxCards(), before + 3)
+    lu.assertEquals(p:getMark("qiao_jinqu-turn"), 3)
+    local jinqu = table.find(SkillStatus.forPlayer(p), function(state) return state.id == "qiao_jinqu-turn" end)
+    lu.assertNotNil(jinqu, "进趋应显示手牌上限加成")
+    lu.assertEquals(jinqu.value, "上限+3")
+
+    -- 合法多弃：摸 2 后手牌 5、体力上限 3（下限 2），自愿弃 4 张时实际弃牌数 4 计入加成。
+    room:setPlayerMark(p, "qiao_jinqu-turn", 0)
+    T.withSkillRequests(room, skill, {
+      askToSkillInvoke = function() return true end,
+      askToDiscard = function(_, who, params)
+        lu.assertEquals(params.min_num, 2)
+        lu.assertEquals(params.prompt, "#qiao__skill_weijin053_2-discard:::2")
+        local ids = table.slice(who:getCardIds("h"), 1, 5)
+        room:throwCard(ids, skill, who, who)
+        return ids
+      end,
+    }, function() room.logic:trigger(fk.EventPhaseStart, p, { phase = Player.Start }) end)
+    lu.assertEquals(p:getHandcardNum(), 1)
+    lu.assertEquals(p:getMark("qiao_jinqu-turn"), 4)
+
+    -- 摸 2 后手牌 3 <= 体力上限 3：可取消不弃牌，加成 +0。
+    room:setPlayerMark(p, "qiao_jinqu-turn", 0)
+    T.withSkillRequests(room, skill, {
+      askToSkillInvoke = function() return true end,
+      askToDiscard = function(_, _, params)
+        lu.assertTrue(params.cancelable)
+        lu.assertEquals(params.prompt, "#qiao__skill_weijin053_2-discard-opt")
+        lu.assertStrContains(Fk:translate(params.prompt), "你可以弃置任意张手牌")
+        lu.assertStrContains(Fk:translate(params.prompt), "〖奇制〗可发动次数和你的手牌上限各+1")
+        return {}
+      end,
+    }, function() room.logic:trigger(fk.EventPhaseStart, p, { phase = Player.Start }) end)
+    lu.assertEquals(p:getHandcardNum(), 3)
+    lu.assertEquals(p:getMark("qiao_jinqu-turn"), 0)
   end)
 end
 
@@ -92,6 +133,56 @@ function Testqiao_buchen_upper:testMijiaoEqualHandsDoesNothing()
     sk:onUse(room, { from = p, tos = { to }, cards = {} })
     lu.assertEquals(to.hp, hp)
     lu.assertTrue(to:isKongcheng())
+  end)
+end
+
+function Testqiao_buchen_upper:testGuianHiddenUsesSmallThenRevealedUsesBig()
+  play("qunwei048", function(room, p, other, third)
+    local H = require "packages.hegemony.util"
+    local content = __dofile("../../../tests/support/ascension_content.lua")
+    content.setupHidden(room, p, "qiao_heg__qunwei048", "qiao_test__wei_2", "wei")
+    room:setPlayerProperty(other, "kingdom", "shu")
+    room:setPlayerMark(other, "__heg_kingdom", "shu")
+    room:setPlayerProperty(third, "kingdom", "wei")
+    room:setPlayerMark(third, "__heg_kingdom", "wei")
+    local fourth = room.players[4]
+    room:setPlayerProperty(fourth, "kingdom", "wei")
+    room:setPlayerMark(fourth, "__heg_kingdom", "wei")
+    for i = 5, #room.players do
+      room:setPlayerProperty(room.players[i], "kingdom", "unknown")
+    end
+    room:setTag("qiao_guian_kingdoms", "shu")
+    table.insert(p.prelighted_skills, Fk.skills["qiao__skill_qunwei048_2"])
+
+    local seen
+    T.withSkillRequests(room, "qiao__skill_qunwei048_2", {
+      askToChoosePlayers = function(_, _, params)
+        seen = params.targets
+        return { table.find(params.targets, function(to) return to == other end) or params.targets[1] }
+      end,
+    }, function()
+      room.logic:trigger(fk.GeneralRevealed, fourth, {})
+    end)
+    lu.assertNotNil(seen, "暗置张鲁应能触发归安")
+    lu.assertTrue(table.contains(seen, other), "暗置张鲁是小势力，应能选择小势力角色")
+    lu.assertFalse(table.contains(seen, third), "不应选择大势力角色")
+
+    p:revealGeneral(false)
+    room:setPlayerProperty(p, "kingdom", "wei")
+    room:setPlayerMark(p, "__heg_kingdom", "wei")
+    room:setTag("qiao_guian_kingdoms", "shu")
+    local bigSeen
+    T.withSkillRequests(room, "qiao__skill_qunwei048_2", {
+      askToChoosePlayers = function(_, _, params)
+        bigSeen = params.targets
+        return { third }
+      end,
+    }, function()
+      room.logic:trigger(fk.GeneralRevealed, p, {})
+    end)
+    lu.assertNotNil(bigSeen, "亮将后大势力变化应能再次触发归安")
+    lu.assertTrue(table.contains(bigSeen, third), "明置张鲁是大势力，应能选择大势力角色")
+    lu.assertFalse(table.contains(bigSeen, other), "不应选择小势力角色")
   end)
 end
 
@@ -189,15 +280,59 @@ function Testqiao_buchen_upper:testFuhaiMovesEquipmentOnlyToVacantAdjacentSeat()
     local weapon = give(room, owner, "crossbow")
     room:moveCardIntoEquip(owner, weapon.id, "test", true, owner)
     room:moveCardIntoEquip(left, give(room, left, "crossbow").id, "test", true, left)
+
+    -- 三步流程中途取消不移动、不消耗
     T.withSkillRequests(room, "qiao__skill_weiwu072_1", {
-      askToChooseCards = function() return { weapon.id } end,
-      askToChoosePlayers = function(_, who, params)
-        lu.assertEquals(table.map(params.targets, function(to) return to.id end), {right.id})
+      askToChoosePlayers = function(_, _, params)
+        if params.prompt == "#qiao_fuhai-from" then return { owner } end
+        return {}
+      end,
+      askToChooseCards = function() return {} end,
+    }, function() room:damage { to = p, damage = 1 } end)
+    lu.assertEquals(room:getCardOwner(weapon.id).id, owner.id)
+
+    -- 移动装备区武器至唯一空栏相邻角色
+    local stepPrompts = {}
+    T.withSkillRequests(room, "qiao__skill_weiwu072_1", {
+      askToChoosePlayers = function(_, _, params)
+        table.insert(stepPrompts, params.prompt)
+        if params.prompt == "#qiao_fuhai-from" then
+          lu.assertTrue(table.contains(params.targets, owner))
+          lu.assertFalse(table.contains(params.targets, right))
+          return { owner }
+        end
+        lu.assertEquals(table.map(params.targets, function(to) return to.id end), { right.id })
         return { right }
       end,
+      askToChooseCards = function(_, _, params)
+        table.insert(stepPrompts, params.prompt)
+        lu.assertEquals(params.flag.card_data, { { "$Equip", { weapon.id } } })
+        return { weapon.id }
+      end,
     }, function() room:damage { to = p, damage = 1 } end)
+    lu.assertEquals(#stepPrompts, 3)
     lu.assertEquals(room:getCardOwner(weapon.id).id, right.id)
     lu.assertEquals(room:getCardArea(weapon.id), Card.PlayerEquip)
+
+    -- 移动判定区延时锦囊牌（【乐不思蜀】）：左邻已有同名判定牌时仅可移给右邻
+    local ownerJudge = give(room, owner, "indulgence")
+    local leftJudge = give(room, left, "indulgence")
+    room:moveCardTo(ownerJudge, Card.PlayerJudge, owner, fk.ReasonPut, "test", nil, true, owner)
+    room:moveCardTo(leftJudge, Card.PlayerJudge, left, fk.ReasonPut, "test", nil, true, left)
+    p.hp = p.maxHp
+    T.withSkillRequests(room, "qiao__skill_weiwu072_1", {
+      askToChoosePlayers = function(_, _, params)
+        if params.prompt == "#qiao_fuhai-from" then return { owner } end
+        lu.assertEquals(table.map(params.targets, function(to) return to.id end), { right.id })
+        return { right }
+      end,
+      askToChooseCards = function(_, _, params)
+        lu.assertEquals(params.flag.card_data, { { "$Judge", { ownerJudge.id } } })
+        return { ownerJudge.id }
+      end,
+    }, function() room:damage { to = p, damage = 1 } end)
+    lu.assertEquals(room:getCardOwner(ownerJudge.id).id, right.id)
+    lu.assertEquals(room:getCardArea(ownerJudge.id), Card.PlayerJudge)
   end)
 end
 
@@ -214,11 +349,18 @@ function Testqiao_buchen_upper:testMojunAlliesShareAssetsOutsideTurnIncludingMix
     lu.assertFalse(table.contains(other:getHandlyIds(), loot))
     lu.assertFalse(table.contains(p:getHandlyIds(), loot))
     ally:throwAllCards("h")
+    local params = {min_num = 2, max_num = 2, cancelable = false, skill_name = "test",
+      pattern = ".|.|.|hand", discard_mode = "effect"}
+    lu.assertEquals(room:askToDiscard(ally, params), {})
+    lu.assertTrue(table.contains(ally:getHandlyIds(), loot))
+
     local hand = give(room, ally, "slash").id
-    local discarded = room:askToDiscard(
-      ally,
-      { min_num = 2, max_num = 2, cancelable = false, skill_name = "test", pattern = ".|.|.|hand" }
-    )
+    params.discard_mode = "cost"
+    local current = room.current
+    room.current = ally
+    lu.assertEquals(room:askToDiscard(ally, params), {})
+    room.current = current
+    local discarded = room:askToDiscard(ally, params)
     lu.assertEquals(#discarded, 2)
     lu.assertEquals(room:getCardArea(loot), Card.DiscardPile)
     lu.assertEquals(room:getCardArea(hand), Card.DiscardPile)
@@ -237,14 +379,27 @@ function Testqiao_buchen_upper:testLuanchangPeachAndWineShareQuotaAcrossPlayers(
     )
     local peach, wine = Fk:cloneCard("qiao__peach"), Fk:cloneCard("qiao__analeptic")
     lu.assertEquals(p:getMark("qiao_luanchang_active"), 1)
+    local Status = require "packages.qiao.pkg.qiao_mode.skill_status"
+    lu.assertTrue(Status.watches("qiao_luanchang_count-turn"), "计数变化应刷新角色状态")
+    local function shown()
+      local state = table.find(Status.forPlayer(p), function(s)
+        return s.id == "qiao_luanchang_active"
+      end)
+      return state and state.value
+    end
+    lu.assertEquals(shown(), "0/3")
     for i, card in ipairs({ peach, wine, wine }) do
       local actor = i == 2 and ally or p
       lu.assertFalse(p:prohibitUse(card))
       room.logic:trigger(fk.CardUsing, actor, { from = actor, tos = {}, card = card })
+      lu.assertEquals(shown(), i .. "/3")
     end
     lu.assertTrue(ally:prohibitUse(peach))
     lu.assertTrue(p:prohibitUse(wine))
+    lu.assertEquals(p:getMark("qiao_luanchang_count-turn"), 3)
+    lu.assertEquals(shown(), "3/3")
     room.logic:trigger(fk.TurnStart, p, {})
+    lu.assertNil(shown())
     lu.assertFalse(ally:prohibitUse(peach))
   end)
 end
@@ -330,6 +485,24 @@ function Testqiao_buchen_upper:testMojunUseAndResponseKeepOriginalCardIdentity()
   end)
 end
 
+function Testqiao_buchen_upper:testEmptyQunAnswersSlashWithFlagJinkOutsideTurn()
+  play("em_qun006", function(room, lord, ally, attacker)
+    local mojun = require "packages.qiao.pkg.qiao_buchen.upper.dongzhuo"
+    room:setPlayerProperty(ally, "kingdom", "qun")
+    room.current, attacker.phase = attacker, Player.Play
+    ally:throwAllCards("he")
+    mojun.sync(room)
+    local jink = give(room, lord, "jink").id
+    lord:addToPile(mojun.pile, jink, true, mojun.source)
+    local hp = ally.hp
+    FkTest.setNextReplies(ally, {{card = jink}})
+    room:useCard {from = attacker, tos = {ally}, card = Fk:cloneCard("qiao__slash")}
+    lu.assertEquals(ally:getHandcardNum(), 0)
+    lu.assertEquals(ally.hp, hp)
+    lu.assertEquals(room:getCardArea(jink), Card.DiscardPile)
+  end)
+end
+
 function Testqiao_buchen_upper:testDaoyunRequiresPositiveCostAndFixesOneDirection()
   play("wei086", function(room, p, adjacent, far)
     room:setPlayerProperty(adjacent, "kingdom", "shu")
@@ -338,13 +511,13 @@ function Testqiao_buchen_upper:testDaoyunRequiresPositiveCostAndFixesOneDirectio
     local sk = Fk.skills["qiao__skill_wei086_2"]
     lu.assertFalse(sk:targetFilter(p, adjacent, {}, {}))
     lu.assertTrue(sk:targetFilter(p, far, {}, {}))
-    T.withSkillRequests(room, sk.name, {
-      askToDiscard = function(_, who, args)
-        lu.assertEquals(args.min_num, 1)
-        room:throwCard(id, sk.name, who, who)
-        return { id }
-      end,
-    }, function() sk:onUse(room, { from = p, tos = { far }, cards = {} }) end)
+    lu.assertTrue(sk:targetFilter(p, far, {}, { id }), "已选对应张数的牌后应能选中该目标")
+    lu.assertTrue(sk:feasible(p, { far }, { id }), "目标与弃牌数一致时应可确认")
+    lu.assertFalse(sk:feasible(p, { far }, {}), "未选够弃牌时不能确认")
+    local hp = far.hp
+    sk:onUse(room, { from = p, tos = { far }, cards = { id } })
+    lu.assertEquals(room:getCardArea(id), Card.DiscardPile)
+    lu.assertEquals(far.hp, hp - 1)
     lu.assertEquals(p:distanceTo(far), 1)
     lu.assertEquals(far:distanceTo(p), 2)
   end)
@@ -401,6 +574,40 @@ function Testqiao_buchen_upper:testHejiAcceptsPhysicalRedSlashAndRejectsConverte
   end)
 end
 
+function Testqiao_buchen_upper:testHejiDrawsBeforeFollowUpUse()
+  local skill=assert(Fk.skills["qiao__skill_wu086_1"])
+  local effect
+  for _,spec in ipairs(skill:getSkeleton().effect_spec_list or {}) do
+    if spec[1]==fk.CardUseFinished then effect=spec[3] break end
+  end
+  lu.assertNotNil(effect and effect.on_use,"缺少合击的 CardUseFinished 效果")
+  local counts,before,err={},nil,nil
+  play("wu086",function(room,p)
+    local originalUse=room.useCard
+    local depth=0
+    room.useCard=function(self,use)
+      depth=depth+1
+      table.insert(counts,p:getHandcardNum())
+      if depth==1 then
+        -- 模拟追击牌自身的 CardUseFinished 再次触发合击。
+        local nested={getCostData=function() return {use={}} end}
+        effect.on_use(skill,nested,p,p)
+      end
+      depth=depth-1
+      return true
+    end
+    before=p:getHandcardNum()
+    local fake={getCostData=function() return {use={}} end}
+    local ok,e=pcall(effect.on_use,skill,fake,p,p)
+    room.useCard=originalUse
+    if not ok then err=e end
+  end)
+  lu.assertNil(err)
+  lu.assertEquals(#counts,2)
+  lu.assertEquals(counts[1],before+1,"第一次追击用牌前应先摸一张")
+  lu.assertEquals(counts[2],counts[1]+1,"第二次追击用牌前应已摸到第一次的牌")
+end
+
 function Testqiao_buchen_upper:testYueyuanNoTargetsAndTwoTargets()
   play("hanjin057",function(room,p,first,second)
     local sk="qiao__skill_hanjin057_1"
@@ -421,6 +628,28 @@ function Testqiao_buchen_upper:testYueyuanNoTargetsAndTwoTargets()
     lu.assertEquals(count,1)
     lu.assertTrue(first:isRemoved())
     lu.assertTrue(second:isRemoved())
+  end)
+end
+
+function Testqiao_buchen_upper:testFenchengCountsVoidedPaymentForNextThreshold()
+  play("em_qun006", function(room, p, first, second)
+    local M = require "packages.qiao.pkg.qiao_buchen.upper.dongzhuo"
+    for i = 4, #room.players do room.players[i].dead = true end
+    for _, to in ipairs({ first, second }) do
+      room:setPlayerProperty(to, "kingdom", "qun")
+      to.hp, to.maxHp = 9, 9
+      to:throwAllCards("he")
+    end
+    p.hp, p.maxHp = 9, 9
+    local guoan = give(room, first, "strengthen_state", Card.Heart)
+    local one = give(room, second, "jink", Card.Spade)
+    FkTest.setNextReplies(first, { FkTest.ReplyDiscard({ guoan.id }) })
+    M.resolve(p, "qiao__mojun_fencheng")
+    -- 上家的弃置对象有一张，下家须弃至少两张。
+    lu.assertEquals(first.hp, 9)
+    lu.assertEquals(second.hp, 7)
+    lu.assertEquals(room:getCardArea(guoan.id), Card.Void)
+    lu.assertTrue(table.contains(second:getCardIds('h'), one.id))
   end)
 end
 
@@ -479,6 +708,28 @@ function Testqiao_buchen_upper:testHuanchaoCannotTakeExistingTrickUntilItReturns
   end)
 end
 
+function Testqiao_buchen_upper:testHuanchaoMarksWildSeenAndTakesLuoshuiOnWildDeath()
+  play("jin086",function(room,p,other,victim)
+    local Cards=require "packages.qiao.pkg.qiao_mode.rules.cards"
+    room:setBanner("all_kingdoms",{"wu","wei","shu","qun","jin","han"})
+    room:setPlayerProperty(victim,"kingdom","wild")
+    room:setPlayerMark(victim,"__heg_kingdom","wild")
+    room:setTag(Cards.WILD_SEEN_TAG,false)
+    local id=assert(table.find(room.void,function(i)
+      return Fk:getCardById(i,true).name=="qiao__luoshui_zhishi"
+    end))
+    local invokes=0
+    T.withSkillRequests(room,"qiao__skill_jin086_1",{
+      askToSkillInvoke=function() invokes=invokes+1 return true end,
+    },function()
+      room.logic:trigger(fk.Deathed,victim,{})
+    end)
+    lu.assertEquals(invokes,1,"野心家死亡应触发还朝")
+    lu.assertTrue(Cards.wildSeen(room),"野心家死亡应满足洛水之誓池门槛")
+    lu.assertEquals(room:getCardOwner(id).id,p.id,"还朝应取得洛水之誓")
+  end)
+end
+
 function Testqiao_buchen_upper:testFengyangPreventsOnlyFirstEquipmentLossForEachEnemy()
   play("wu086",function(room,p,ally,enemy)
     room:setPlayerProperty(ally,"kingdom","wu")
@@ -531,7 +782,78 @@ function Testqiao_buchen_upper:testZhuhaiRequiresDiscardBeforeTargetCanPlayJink(
       room.logic:trigger(fk.PreCardEffect,to,nextEffect)
       lu.assertFalse(not not nextEffect:isDisresponsive(to))
       lu.assertEquals(prompts,2)
+
+      local sp = require "packages.qiao.pkg.qiao_sp.common"
+      room:setPlayerMark(to, sp.QIANYA_MARK, 1)
+      local nullified = effect()
+      room.logic:trigger(fk.PreCardEffect, to, nullified)
+      lu.assertTrue(nullified:isNullified())
+      lu.assertEquals(prompts, 2, "谦雅已令杀无效时不再询问诛害弃牌")
     end)
+  end)
+end
+
+function Testqiao_buchen_upper:testWenjiMarksOnlyObtainedCardPrivatelyAndClearsOnUseOrTurnEnd()
+  play("qunshu072", function(room, p, donor, bystander)
+    local CardMarks = require "packages.qiao.pkg.qiao_buchen.card_marks"
+    local sk = "qiao__skill_qunshu072_1"
+    p:throwAllCards("he")
+    donor:throwAllCards("he")
+    room:setPlayerProperty(donor, "kingdom", p.kingdom)
+    local normalSlash = give(room, p, "slash", Card.Spade)
+    local wenjiSlash = give(room, donor, "slash", Card.Spade)
+
+    local packets = {}
+    local broadcast = room.doBroadcastNotify
+    room.doBroadcastNotify = function(self, cmd, payload, recipients, ...)
+      if cmd == "SetCardMark" and payload[2] == CardMarks.WENJI_DISPLAY then
+        table.insert(packets, {
+          card = payload[1],
+          val = payload[3],
+          ids = table.map(recipients or self.players, function(pl) return pl.id end),
+        })
+      end
+      return broadcast(self, cmd, payload, recipients, ...)
+    end
+    local ok, err = pcall(function()
+      T.withSkillRequests(room, sk, {
+        askToChoosePlayers = function() return { donor } end,
+        askToCards = function(_, who)
+          lu.assertIs(who, donor)
+          return { wenjiSlash.id }
+        end,
+      }, function()
+        p.phase = Player.Play
+        room.logic:trigger(fk.EventPhaseStart, p, { phase = Player.Play })
+      end)
+
+      lu.assertEquals(Fk:translate(CardMarks.WENJI_DISPLAY), "问计")
+      lu.assertEquals(wenjiSlash:getMark(CardMarks.WENJI_DISPLAY), 1)
+      lu.assertEquals(normalSlash:getMark(CardMarks.WENJI_DISPLAY), 0)
+      lu.assertEquals(packets, { { card = wenjiSlash.id, val = 1, ids = { p.id } } })
+      lu.assertFalse(bystander:cardVisible(wenjiSlash.id))
+
+      -- 对照使用：普通同名【杀】可被响应；受〖问计〗标记的【杀】不可被响应，且离手进入处理区/弃牌堆后清除标记。
+      local normalUse = UseCardData:new { from = p, tos = { bystander }, card = normalSlash }
+      room.logic:trigger(fk.CardUsing, p, normalUse)
+      lu.assertFalse(table.contains(normalUse.disresponsiveList or {}, bystander))
+
+      local wenjiUse = UseCardData:new { from = p, tos = { bystander }, card = wenjiSlash }
+      room.logic:trigger(fk.CardUsing, p, wenjiUse)
+      lu.assertTrue(table.contains(wenjiUse.disresponsiveList or {}, bystander))
+
+      room:throwCard({ wenjiSlash.id }, "test", p, p)
+      lu.assertEquals(wenjiSlash:getMark(CardMarks.WENJI_DISPLAY), 0)
+      lu.assertEquals(packets[#packets], { card = wenjiSlash.id, val = 0, ids = { p.id } })
+
+      -- 若本回合重新回到刘琦手牌仍显示标记，回合结束后彻底清除。
+      room:obtainCard(p, wenjiSlash, false, fk.ReasonJustMove)
+      lu.assertEquals(wenjiSlash:getMark(CardMarks.WENJI_DISPLAY), 1)
+      room.logic:trigger(fk.TurnEnd, p, {})
+      lu.assertEquals(wenjiSlash:getMark(CardMarks.WENJI_DISPLAY), 0)
+    end)
+    room.doBroadcastNotify = broadcast
+    if not ok then error(err, 0) end
   end)
 end
 

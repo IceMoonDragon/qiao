@@ -116,6 +116,8 @@ function Testqiao_quan_wu_qun_jin:testWu019LukangJueyanAndKeshou()
   local states = SkillStatus.forPlayer(lukang)
   local draw = table.find(states, function(s) return s.id == Quan.JUEYAN_DRAW_MARK end)
   lu.assertEquals(draw.value, "摸牌+1")
+  local slash = table.find(states, function(s) return s.id == Quan.JUEYAN_SLASH_MARK end)
+  lu.assertEquals(slash.value, "次数+1")
   local range = table.find(states, function(s) return s.id == Quan.JUEYAN_RANGE_MARK end)
   lu.assertEquals(range.value, "范围+1")
   lu.assertEquals(range.description, "本回合攻击范围+1。")
@@ -184,11 +186,12 @@ local function checkKeshouWithCargo(pattern, cargoCount, incoming)
     handler:setup()
     lu.assertTrue(handler:skillButtonValidity(skillName))
     handler:selectSkill(skillName, { selected = true })
+    local items = handler.scene:getAllItems("CardItem")
     for _, id in ipairs({ first, second }) do
-      lu.assertNotNil(handler.scene:getAllItems("CardItem")[id], "恪守应展开可用的辎")
-      lu.assertTrue(handler:cardValidity(id))
-      handler:selectCard(id, { selected = true })
+      lu.assertNotNil(items[id], "恪守应展开可用的辎")
+      if not items[id].selected then handler:update("CardItem", id, "click", { selected = true }) end
     end
+    lu.assertItemsEquals(handler.pendings, { first, second })
     lu.assertTrue(handler:feasible())
     local notify = ClientInstance.notifyUI
     ClientInstance.notifyUI = function(_, command, data)
@@ -353,20 +356,22 @@ function Testqiao_quan_wu_qun_jin:testQun021YuanshuYongsiAndWeidi()
   end)
   lu.assertNotNil(seal)
 
-  -- 伪帝：成为【知己知彼】目标后展示所有手牌
-  local shownCards
-  local origShow = yuanshu.showCards
-  yuanshu.showCards = function(self, cards)
-    shownCards = cards
-    return origShow(self, cards)
-  end
+  -- 【知己知彼】只让用牌者私看；〖伪帝〗应让旁观座位也知道袁术的全部手牌。
+  local observer = p(1)
+  local hiddenCard = give(yuanshu, "qiao__jink", Card.Heart, 2)
+  local hand = yuanshu:getCardIds(Player.Hand)
+  local knownBoth = give(drawnTarget, "qiao__known_both", Card.Club, 3)
+  lu.assertFalse(table.contains(observer.card_tracker:getPlayerKnownCards(yuanshu, Player.Hand).known_cards, hiddenCard.id))
   inRoom(function()
-    local kb = Fk:cloneCard("qiao__known_both")
-    room().logic:trigger(fk.TargetConfirmed, yuanshu, { from = drawnTarget, to = yuanshu, card = kb })
+    -- 固定让〖锋势〗参与目标检查，确保覆盖原先间歇报错的事件路径。
+    room():handleAddLoseSkills(drawnTarget, "qiao__skill_shuwu071_1")
+    room().current = drawnTarget
+    yuanshu.phase = Player.NotActive
+    drawnTarget.phase = Player.Play
+    room():useCard { from = drawnTarget, tos = { yuanshu }, card = knownBoth }
   end)
-  yuanshu.showCards = origShow
-  lu.assertNotNil(shownCards)
-  lu.assertEquals(#shownCards, yuanshu:getHandcardNum(), "成为知己知彼目标后应展示所有手牌")
+  lu.assertEquals(room():getCardArea(knownBoth.id), Card.DiscardPile)
+  lu.assertItemsEquals(observer.card_tracker:getPlayerKnownCards(yuanshu, Player.Hand).known_cards, hand)
 end
 
 function Testqiao_quan_wu_qun_jin:testQun023ZhangxiuCongjianFudiAndHucheer()

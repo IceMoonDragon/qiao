@@ -14,6 +14,8 @@ local OPT_CHAIN = "qiao__skill_wu023_1-chain"
 local OPT_DISCARD = "qiao__skill_wu023_1-discard-all"
 local USED_CHAIN = "qiao__skill_wu023_1-chain-phase"
 local USED_DISCARD = "qiao__skill_wu023_1-discard-phase"
+local selfDiscard = {min_num = 1, max_num = 1, discard_mode = "effect", include_equip = true,
+  cancelable = false, skill_name = skill.name, prompt = "#qiao__skill_wu023_1-discard-self"}
 
 ---@param player ServerPlayer
 ---@return boolean
@@ -66,7 +68,9 @@ skill:addEffect("active", {
         prompt = "#qiao__skill_wu023_1-target:::" .. max,
         cancelable = false,
       })
-      for _, to in ipairs(chosen or {}) do
+      chosen = chosen or {}
+      room:sortByAction(chosen)
+      for _, to in ipairs(chosen) do
         if to:isAlive() and not to:isRemoved() then to:setChainState(true) end
       end
       if not player.dead and player:isAlive() then player:setChainState(true) end
@@ -75,17 +79,14 @@ skill:addEffect("active", {
       local targets = table.filter(room:getPresentPlayers(), function(p)
         return p.chained and p:isAlive() and not p:isRemoved()
       end)
+      room:sortByAction(targets)
       for _, to in ipairs(targets) do
         if to:isAlive() and not to:isRemoved() then
-          local ids = table.filter(to:getCardIds("he"), function(id) return not to:prohibitDiscard(id) end)
-          if #ids > 0 then
-            if to == player then
-              room:askToDiscard(player, {
-                min_num = 1, max_num = 1, include_equip = true, cancelable = false,
-                skill_name = skill.name,
-                prompt = "#qiao__skill_wu023_1-discard-self",
-              })
-            else
+          if to == player then
+            room:askToDiscard(player, selfDiscard)
+          else
+            local ids = table.filter(to:getCardIds("he"), function(id) return not to:prohibitDiscard(id) end)
+            if #ids > 0 then
               local id = room:askToChooseCard(player, {
                 target = to,
                 flag = "he",

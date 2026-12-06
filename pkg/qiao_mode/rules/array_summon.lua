@@ -2,7 +2,7 @@
 local H = require "packages.hegemony.util"
 local Exchange = require "packages.qiao.pkg.qiao_mode.rules.general_exchange"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
-local M = { skill = "qiao__array_summon" }
+local M = { skill = "qiao__array_summon", labels = { formation = "qiao_array_formation", siege = "qiao_array_siege" } }
 
 local sourcesMark = "qiao_array_summon_sources"
 local types = {
@@ -15,6 +15,9 @@ local types = {
   qiao__skill_han014_2 = "siege",     -- 朱儁·虎翼
   qiao__skill_wu017_2 = "siege",      -- 蒋钦·鸟翔
   qiao__skill_jin023_2 = "siege",     -- 马隆·锥形
+  qiao__skill_wei085_2 = "formation", -- 田豫·圆阵
+  qiao__skill_wei067_2 = "formation", -- 郝昭·冲轭
+  qiao__skill_qun063_2 = "formation", -- 审配·率然
 }
 
 function M.sync(room)

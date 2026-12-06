@@ -1,3 +1,4 @@
+local Control = require "packages.qiao.pkg.qiao_mode.rules.server_control"
 local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
 
@@ -66,7 +67,7 @@ end
 local function sides(room)
   local humans, robots = {}, {}
   for seat, player in ipairs(room.players) do
-    local team = player.serverplayer:getState() == fk.Player_Robot and robots or humans
+    local team = Control.isRobot(player) and robots or humans
     table.insert(team, seat)
   end
   return humans, robots
@@ -204,7 +205,12 @@ function M.deal(room, plan, count)
   if not draft then return end
 
   local assigned, offers = {}, {}
+  -- These public opening facts survive seat swaps, deaths and human takeover.
+  -- The AI must not consult the private assigned-faction table.
+  if options.humanVsAI then room.qiaoOpeningRobots = {} end
+  if M.isLandlord(room) then room.qiaoOpeningLandlord = room.players[1].id end
   for seat, player in ipairs(room.players) do
+    if options.humanVsAI then room.qiaoOpeningRobots[player.id] = player.serverplayer:getState() == fk.Player_Robot end
     assigned[player], offers[player] = draft.kingdoms[seat], {}
   end
   for _, slot in ipairs(draft.slots) do

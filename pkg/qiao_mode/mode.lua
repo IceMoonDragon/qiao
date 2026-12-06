@@ -1,4 +1,5 @@
 local Session = require "packages.qiao.pkg.qiao_mode.rules.session"
+local AbstractRoom = require "ltk.core.room.abstract_room"
 local SlashUseTiming = require "packages.qiao.pkg.qiao_mode.rules.slash_use_timing"
 local EquipmentExchange = require "packages.qiao.pkg.qiao_mode.rules.equipment_exchange"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
@@ -13,6 +14,7 @@ local Pool = require "packages.qiao.pkg.qiao_mode.rules.general_pool"
 local Versions = require "packages.qiao.pkg.qiao_mode.rules.general_versions"
 local Ascension = require "packages.qiao.pkg.qiao_mode.rules.ascension"
 local PairHp = require "packages.qiao.pkg.qiao_mode.rules.pair_hp"
+local WildLord = require "packages.qiao.pkg.qiao_mode.rules.wild_lord"
 local WeiHistory = require "packages.qiao.pkg.qiao_mode.rules.wei_history"
 local WuHistory = require "packages.qiao.pkg.qiao_mode.rules.wu_history"
 local Discard = require "packages.qiao.pkg.qiao_mode.rules.general_discard"
@@ -35,6 +37,16 @@ M.gamePropertiesQml = { url = "packages/qiao/pkg/qiao_mode/qml/GameProperties.qm
 
 -- 大小势力/玉玺公共查询：服务器与客户端都只在本模式安装。
 function M.installRules()
+  local getSettings = AbstractRoom.getSettings
+  -- 原生将池在模式逻辑启动前构建，客户端的同名替换入口也读同一个键。
+  function AbstractRoom:getSettings(key)
+    if key == "disableSameConvert" then
+      local mode = getSettings(self, "gameMode")
+      if Modes.isHanjin(mode) then return not Modes.sameConvertEnabled(mode, self.settings._mode) end
+    end
+    return getSettings(self, key)
+  end
+  SkillPrelight.installRevealQuery()
   BattleRoyal.install()
   KingdomSize.install()
   Ascension.installFoundingCountries()
@@ -85,7 +97,7 @@ local function canDealLocked(name, settings, getSetting, config, rule)
   local plan = Versions.planPool(settings.playerNum, names, nil, 0, function() return {} end, getGeneral,
     { candidates = config.candidates, limit = #config.candidates, guestReplacement = guestReplacement })
   plan.kept = table.filter(plan.kept, allowed)
-  return Locked.canDeal(plan, settings.playerNum, getSetting("disableSameConvert"), guestReplacement, rule,
+  return Locked.canDeal(plan, settings.playerNum, not Modes.sameConvertEnabled(name, settings._mode), guestReplacement, rule,
     getSetting(Locked.extraOffersKey))
 end
 
@@ -115,6 +127,20 @@ local function deal(room, players, count)
   end
   room.general_pile = pool
   return offers
+end
+
+local function killReward(room, victim, killer)
+  if require("packages.qiao.pkg.qiao_bingqing.fa_jin040").reward(room, victim, killer) then return 3 end
+  local times = 1 + (room:getBanner("additional_reward") or 0)
+  if killer.kingdom == "wild" and (WildLord.isPublicMember(killer) or
+      (killer:getMark("__heg_construct_wild") == 0 and killer:getMark("__heg_join_wild") == 0)) then
+    return times * 3
+  end
+  if Heg.compareKingdomWith(killer, victim) then return nil end
+  local Counts = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_qun"
+  return Counts.withPhysicalCount(room, function()
+    return times * (Heg.getSameKingdomPlayersNum(room, victim) + 1)
+  end)
 end
 
 function M.create(base, name)
@@ -185,9 +211,6 @@ function M.create(base, name)
       room:setBanner("qiao_kingdom_limit", config.limit)
       room:setTag("qiao_candidate_kingdoms", config.candidates)
       room:setTag("qiao_kingdom_limit", config.limit)
-      local wildNames = table.filter(room.general_pile, function(name)
-        return getGeneral(name).kingdom == "wild"
-      end)
       -- The shared version plan owns the wild cap, the four-player replacement
       -- rule and loyalty-version faction filtering. Guest factions resolve on
       -- top of its kept list.
@@ -213,12 +236,19 @@ function M.create(base, name)
       end
       room:setBanner("all_kingdoms", plan.allowed)
       room:setBanner("qiao_banned_kingdoms", plan.banned)
-      local built = Pool.resolve(room, plan, { wildNames = wildNames, getGeneral = getGeneral })
+      local built = Pool.resolve(room, plan)
       Pool.apply(room, built)
       -- Also hide banned/excluded generals from same-name conversion and later random general requests.
       room:setTag("qiao_excluded_generals", built.excluded)
+      local wildBanned = plan.wild_banned
+      room:setBanner("qiao_wild_generals_banned", wildBanned)
       local translated = function(list) return table.concat(table.map(list, function(k) return Fk:translate(k) end), "/") end
-      room:sendLog { type = "#QiaoFactionBan", arg = translated(plan.banned), arg2 = translated(plan.allowed) }
+      local bannedLabel = #plan.banned > 0 and translated(plan.banned) or "无"
+      room:sendLog {
+        type = wildBanned and "#QiaoFactionBanNoWild" or "#QiaoFactionBan",
+        arg = bannedLabel,
+        arg2 = translated(plan.allowed),
+      }
       local lord = room:getLord()
       room:setCurrent(lord)
       lord.role = "hidden"
@@ -311,17 +341,19 @@ function M.create(base, name)
         room:setPlayerProperty(first, "hp", adjusted.hp)
       end
     end
-    if locked then
-      function logic:attachSkillToPlayers()
-        parent.attachSkillToPlayers(self)
-        local room = self.room
-        if Locked.isLandlord(room) then
-          local landlord = room.players[1]
-          if room:getSettings(Locked.skillsKey) ~= false then
-            room:handleAddLoseSkills(landlord, { "m_feiyang", "m_bahu" }, nil, false)
-          end
-          if room:getSettings(Locked.wildMarkKey) == true then Heg.addHegMark(landlord, "wild") end
+    function logic:attachSkillToPlayers()
+      parent.attachSkillToPlayers(self)
+      local room = self.room
+      -- 等候室收到 StartGame 后才创建技能栏。随武将技能发送，首局和续局都能收到合纵。
+      for _, player in ipairs(room.players) do
+        player:addFakeSkill("qiao__alliance")
+      end
+      if locked and Locked.isLandlord(room) then
+        local landlord = room.players[1]
+        if room:getSettings(Locked.skillsKey) ~= false then
+          room:handleAddLoseSkills(landlord, { "m_feiyang", "m_bahu" }, nil, false)
         end
+        if room:getSettings(Locked.wildMarkKey) == true then Heg.addHegMark(landlord, "wild") end
       end
     end
     -- 长驱需要的“本回合实际伤害目标”由模式级全局记录器提供，必须在第一个事件
@@ -335,6 +367,7 @@ function M.create(base, name)
         return { player.id, native:getScreenName(), native:getAvatar(), false, native:getTotalGameTime() }
       end))
       require("packages.qiao.pkg.qiao_mode.ai").install(self.room)
+      room:addRequestHandler("AskForResponseCard", require "packages.qiao.pkg.qiao_mode.response_card")
       if collection then
         local settings = self.room.settings
         settings._mode = settings._mode or {}
@@ -350,6 +383,7 @@ function M.create(base, name)
       require("packages.qiao.pkg.qiao_bingqing.hufen").reveal.install(self.room)
       Fk.skill_skels.qiao__skill_shu036_1.install(self.room)
       require("packages.qiao.pkg.qiao_bingqing.bajia").reveal.install(self.room)
+      require("packages.qiao.pkg.qiao_sp.common").firstReveal.install(self.room)
       SkillPrelight.installServer()
       -- 普通出牌请求的主动技次数声明在 useSkill 前统一校验；只安装到本房间。
       ActiveSkillLimits.installServer(self.room)
@@ -363,8 +397,11 @@ function M.create(base, name)
       self.room:addSkill("qiao__wu_turn_effects")
       self.room:addSkill("qiao__wu_dimeng_expiry")
       self.room:addSkill("qiao__zongheng_rule")
+      self.room:addSkill("qiao__sp_rules")
       self.room:addSkill("#qiao_initial_prelight")
       self.room:addSkill("#qiao_minsi_display")
+      require("packages.qiao.pkg.qiao_buchen.card_marks").install(self.room)
+      self.room:addSkill("#qiao_buchen_card_marks")
       self.room:addSkill("qiao__shu_lieyong_bonus")
       self.room:addSkill("qiao__shu_state_rule")
       self.room:addSkill("qiao__shu_savage_rule")
@@ -407,9 +444,6 @@ function M.create(base, name)
           return skill:getSkeleton().name ~= "heg_rule"
         end)
       end
-      for _, player in ipairs(self.room.players) do
-        player:addFakeSkill("qiao__alliance")
-      end
       -- 晋将公开用牌历史：仅汉晋模式安装，供武库及客户端公开读取。
       local JinHistory = Fk.skills["#qiao_zhen_shi_jin_history"]
       if JinHistory ~= nil then self.room:addSkill(JinHistory) end
@@ -420,15 +454,33 @@ function M.create(base, name)
     return logic
   end
 
+  local function modeOf(uiSettings)
+    return (uiSettings and uiSettings._mode) or {}
+  end
+
   local settings = collection and {} or table.clone(base.ui_settings)
   for _, group in ipairs(settings) do
     group._children = table.filter(group._children, function(item)
       return item._settingsKey ~= "notBanToFourKingdoms" and item._settingsKey ~= "old_battle_royal"
     end)
   end
-
-  local function modeOf(uiSettings)
-    return (uiSettings and uiSettings._mode) or {}
+  if name == Modes.free then
+    local additional = table.find(settings, function(group) return group.title == "hegemony_additional_rule" end)
+    local special = table.find(settings, function(group) return group.title == "hegemony_special_rule" end)
+    local merged = { title = "qiao_additional_rules" }
+    table.insertTable(merged, additional._children)
+    table.insertTable(merged, special._children)
+    table.insert(merged, W.SwitchRow {
+      _settingsKey = Variants.key, title = "qiao_wolves",
+      value = function(settings) return modeOf(settings)[Variants.key] == true end,
+    })
+    table.insert(merged, W.SwitchRow {
+      _settingsKey = Modes.sameConvertSetting, title = Modes.sameConvertSetting,
+      subTitle = "help: " .. Modes.sameConvertSetting,
+      value = function(settings) return Modes.sameConvertEnabled(name, modeOf(settings)) end,
+    })
+    settings[table.indexOf(settings, additional)] = W.PreferenceGroup(merged)
+    table.removeOne(settings, special)
   end
   local function uiKingdomLimit(settings)
     local mode = modeOf(settings)
@@ -523,7 +575,7 @@ function M.create(base, name)
     },
   }
   selectionSettings._qml = M.gamePropertiesQml
-  local ruleSettings = { title = "qiao_rule_settings" }
+  local ruleSettings = { title = name == Modes.free and "qiao_basic_rules" or "qiao_rule_settings" }
   if not locked then
     local function lordPolicy(settings)
       return Ascension.lord_policy(name, modeOf(settings)[Ascension.lordSetting])
@@ -540,7 +592,7 @@ function M.create(base, name)
     else
       local row = W.ComboRow {
         _settingsKey = Ascension.lordSetting, title = "qiao_lord_ascension",
-        model = { Ascension.lordEnabled, Ascension.lordDisabled, Ascension.lordByBanScheme },
+        model = { Ascension.lordEnabled, Ascension.lordFirstOnly, Ascension.lordDisabled, Ascension.lordByBanScheme },
         value = lordPolicy,
       }
       row._qml = { url = "packages/qiao/pkg/qiao_mode/qml/ModeChoiceRow.qml" }
@@ -561,18 +613,15 @@ function M.create(base, name)
       value = function(settings) return modeOf(settings)[BattleRoyal.settingKey] == true end,
     })
   elseif not collection then
-    table.insert(ruleSettings, 1, W.SwitchRow {
-      _settingsKey = Variants.key, title = "qiao_wolves",
-      value = function(settings) return modeOf(settings)[Variants.key] == true end,
-    })
-    table.insert(ruleSettings, 2, W.ComboRow {
+    local row = W.ComboRow {
       _settingsKey = FaqRules.seatLuckSetting, title = FaqRules.seatLuckSetting,
-      model = { FaqRules.seatLuckNone, FaqRules.seatLuckCard },
+      model = { FaqRules.seatLuckNone, FaqRules.seatLuckCard, FaqRules.seatDianhou },
       value = function(settings)
-        return modeOf(settings)[FaqRules.seatLuckSetting] == FaqRules.seatLuckCard
-          and FaqRules.seatLuckCard or FaqRules.seatLuckNone
+        return FaqRules.seat_compensation(modeOf(settings)[FaqRules.seatLuckSetting])
       end,
-    })
+    }
+    row._qml = { url = "packages/qiao/pkg/qiao_mode/qml/ModeChoiceRow.qml" }
+    table.insert(ruleSettings, 1, row)
   end
   table.insert(settings, 1, W.PreferenceGroup(ruleSettings))
   table.insert(settings, 2, selectionSettings)
@@ -599,7 +648,7 @@ function M.create(base, name)
   }
   intro._qml = { url = "packages/qiao/pkg/qiao_mode/qml/ModeIntro.qml" }
   table.insert(settings, 1, intro)
-  local whitelist = { "qiao_generals", "qiao_bingqing", "qiao_buchen", "qiao_zongheng", "qiao_cards", "qiao_mode" }
+  local whitelist = { "qiao_generals", "qiao_bingqing", "qiao_buchen", "qiao_zongheng", "qiao_sp", "qiao_cards", "qiao_mode" }
   return fk.CreateGameMode {
     name = name, minPlayer = locked and Locked.minPlayers or base.minPlayer,
     maxPlayer = locked and Locked.maxPlayers or base.maxPlayer,
@@ -610,18 +659,21 @@ function M.create(base, name)
     get_adjusted = locked and Locked.adjusted or nil,
     is_counted = countIn,
     reward_punish = function(self, victim, killer)
-      local Counts=require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_qun"
-      local death = killer and victim.room.logic:getCurrentEvent():findParent(GameEvent.Death, true)
-      if killer and not killer.dead and killer.kingdom ~= "unknown"
-        and not (death and (death.data.extra_data or {}).ignorePunishment) then
-        local wild = killer.kingdom == "wild" and killer:getMark("__heg_construct_wild") == 0
-          and killer:getMark("__heg_join_wild") == 0
-        local punished = not wild and require("packages.hegemony.util").compareKingdomWith(killer, victim)
-        victim.room:setPlayerMark(killer, punished and "qiao_baoshi_punishment" or "qiao_baoshi_reward", 1)
+      local room = victim.room
+      if killer then
+        local death = room.logic:getCurrentEvent():findParent(GameEvent.Death, true)
+        if death and (death.data.extra_data or {}).ignorePunishment then return end
+        if not killer.dead and killer.kingdom ~= "unknown" then
+          local count = killReward(room, victim, killer)
+          if count then
+            room:setPlayerMark(killer, "qiao_baoshi_reward", 1)
+            killer:drawCards(count, "kill")
+          else
+            room:setPlayerMark(killer, "qiao_baoshi_punishment", 1)
+            killer:throwAllCards("he")
+          end
+        end
       end
-      return Counts.withPhysicalCount(victim.room,function()
-        return base.deathRewardAndPunish(self,victim,killer)
-      end)
     end,
     friend_enemy_judge = base.friendEnemyJudge,
     feasible = function(self, settings)

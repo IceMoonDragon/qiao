@@ -1,6 +1,7 @@
 -- HAN011 唐姬：哀舞、诀别。默认国战套件用例（加入 tests/all.lua 后生效）。
 -- 规则依据：docs/rules/standard-generals.md 汉区 HAN011、rulebook/events/death.md。
 local support = __dofile("../../../tests/support/hegemony.lua")
+local fixture = __dofile("../../../tests/support/skill_test.lua")
 
 local AY = "qiao__skill_han011_1"
 local JB = "qiao__skill_han011_2"
@@ -147,6 +148,35 @@ function Testqiao_han011:testAiwuTotalLessThanThreeDoesNotHeal()
   lu.assertEquals(p1():usedSkillTimes(AY, Player.HistoryTurn), 1)
 end
 
+function Testqiao_han011:testAiwuCountsVoidedDiscardTowardHealing()
+  local room = FkTest.room
+  setKingdom(room, p1(), "han")
+  setKingdom(room, p3(), "han")
+  local mine = setHand(room, p1(), {
+    { "qiao__strengthen_state", Card.Heart, 1 },
+    { "qiao__slash", Card.Spade, 2 },
+  })
+  local theirs = setHand(room, p3(), { { "qiao__jink", Card.Club, 3 } })
+  inRoom(function()
+    p1().maxHp = 10
+    p3().maxHp = 10
+    p1().hp = 3
+    p3().hp = 3
+  end)
+
+  FkTest.setNextReplies(p1(), { FkTest.ReplyDiscard({ mine[1], mine[2] }) })
+  FkTest.setNextReplies(p3(), { FkTest.ReplyDiscard({ theirs[1] }) })
+  inRoom(function() room:damage { from = p2(), to = p3(), damage = 1 } end)
+
+  -- 唐姬与伤者分别弃置两张和一张，移出游戏的【固国安邦】也计入三张。
+  lu.assertEquals(p1():usedSkillTimes(AY, Player.HistoryTurn), 1)
+  lu.assertEquals(room:getCardArea(mine[1]), Card.Void)
+  lu.assertEquals(room:getCardArea(mine[2]), Card.DiscardPile)
+  lu.assertEquals(room:getCardArea(theirs[1]), Card.DiscardPile)
+  lu.assertEquals(p1().hp, 4)
+  lu.assertEquals(p3().hp, 3)
+end
+
 function Testqiao_han011:testJuebieOtherSameKingdomGetsAllCardsBeforeBury()
   local room = FkTest.room
   setKingdom(room, p1(), "han")
@@ -174,6 +204,30 @@ function Testqiao_han011:testJuebieOtherSameKingdomGetsAllCardsBeforeBury()
   local assertMoveViews = __dofile("../../../tests/support/move_visibility.lua")
   assertMoveViews(cards[1], Card.PlayerHand, Card.PlayerHand, { p3(), p1() })
   assertMoveViews(equip, Card.PlayerEquip, Card.PlayerHand, room.players)
+end
+
+function Testqiao_han011:testHiddenJuebieDoesNotAskDyingAlly()
+  local room = FkTest.room
+  local owner, dying = p1(), p2()
+  local asked = 0
+  inRoom(function()
+    owner:hideGeneral(false)
+    owner:prelightSkill(JB, true)
+    lu.assertTrue(owner:hasSkill(JB))
+    lu.assertFalse(owner:hasShownSkill(JB))
+    fixture.withSkillRequests(room, JB, {
+      askToChoosePlayers = function(_, who)
+        lu.assertEquals(who.id, dying.id)
+        asked = asked + 1
+        return {}
+      end,
+    }, function()
+      room:killPlayer { who = dying, extra_data = { ignorePunishment = true } }
+    end)
+  end)
+  lu.assertTrue(dying.dead)
+  lu.assertEquals(asked, 0, "暗置唐姬不能向同势力死者提供诀别选项")
+  lu.assertEquals(owner.general, "anjiang")
 end
 
 function Testqiao_han011:testJuebieOwnerDeathAlsoAppliesAndBeneficiaryDrawsThree()

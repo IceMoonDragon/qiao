@@ -1,3 +1,4 @@
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 -- 敕令（汉晋版）
 --
 -- 牌面：出牌阶段，对所有未确定势力的角色使用。目标角色各选择一项：
@@ -25,17 +26,14 @@ local TRIGGERED = "qiao__imperial_order-triggered-turn"
 -- 回合结束时技能 → 敕令 → 角色移回 → 牌移回 → 每轮结束时。
 local TURN_END_PRIORITY = 0
 
---- 弃置选项的真实限制：只能弃置装备牌（手牌或装备区中的装备牌）。
+--- 弃置选项的真实限制：只接受装备牌，代弃牌也须符合相同牌型。
 local DISCARD_PATTERN = ".|.|.|.|.|equip"
 
 local function doImperialOrder(room, target)
   local all_choices = { "imperial_order_reveal", "imperial_order_discard", "loseHp" }
   local choices = table.clone(all_choices)
   if target.hp < 1 then table.remove(choices) end
-  if table.every(target:getCardIds("he"), function(id)
-    local card = Fk:getCardById(id)
-    return card.type ~= Card.TypeEquip or target:prohibitDiscard(card)
-  end) then
+  if Discard.discardableCount(target, {include_equip = true, pattern = DISCARD_PATTERN, skill_name = skill.name}) == 0 then
     table.remove(choices, 2) -- 没有可弃置的装备牌
   end
   if (target.general ~= "anjiang" or target:prohibitReveal())
@@ -130,7 +128,13 @@ local function grantZhaoshu(room, holder)
   if room == nil or holder == nil then return false end
   local ok, P = pcall(require, "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_han")
   if not ok or type(P) ~= "table" or type(P.grant) ~= "function" then return false end
-  return P.grant(room, holder) == true
+  local before = type(P.holder) == "function" and P.holder(room) or nil
+  local granted = P.grant(room, holder) == true
+  -- 只有本张【敕令】实际建立诏书时记录获得者；已有诏书时不重复播报。
+  if granted and before == nil then
+    room:sendLog { type = "#ImperialOrderZhaoshu", from = holder.id }
+  end
+  return granted
 end
 
 local function trackedCards(room)
@@ -223,6 +227,7 @@ Fk:loadTranslationTable {
   ["#qiao__imperial_order-choice"] = "敕令：选择明置武将牌并摸一张牌、弃置一张装备牌或失去1点体力",
   ["#qiao__imperial_order-discard"] = "敕令：请选择一张装备牌弃置",
   ["#ImperialOrderRemoved"] = "【敕令】移出游戏",
+  ["#ImperialOrderZhaoshu"] = "%from 因【敕令】获得“诏书”",
 }
 
 return skill

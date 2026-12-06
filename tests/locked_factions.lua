@@ -4,6 +4,7 @@ local BattleRoyal = require "packages.qiao.pkg.qiao_mode.rules.battle_royal"
 local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
 local H = require "packages.hegemony.util"
 local Locked = require "packages.qiao.pkg.qiao_mode.rules.locked_factions"
+local Hidden = require "packages.qiao.pkg.qiao_mode.ai.hidden_targets"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
 local PairHp = require "packages.qiao.pkg.qiao_mode.rules.pair_hp"
 local Selection = require "packages.qiao.pkg.qiao_mode.rules.selection"
@@ -97,11 +98,11 @@ local function startRoom(count, alternate, modeSettings, previous, blankDraft, m
     local seatName = ({ "一号位", "二号位", "三号位", "四号位" })[player.seat]
     local identity = landlord and "地主" or "农民"
     local expectedTitle = count == 3 and (identity .. "（" .. seatName .. "）") or seatName
-    lu.assertEquals(title, "你是" .. expectedTitle .. "，势力为" .. faction .. "，请选择主将与副将")
+    lu.assertEquals(title, "你是" .. expectedTitle .. "，势力为" .. faction .. "，请选择主将与副将（禁用野心家专属武将）")
     lu.assertFalse(props.extraData.freeAssign)
     lu.assertEquals(props.extraData.guests, {})
     lu.assertEquals(props.extraData.guestIllustrations, Guest.replacementEnabled(room))
-    lu.assertFalse(props.convertDisabled)
+    lu.assertTrue(props.convertDisabled)
     local rule = Fk.choose_general_rule.qiao_heg_pair
     lu.assertTrue(rule.feasible(defaults[player.id], props.generals, props.extraData))
     lu.assertEquals(player.general, "anjiang")
@@ -278,6 +279,9 @@ end
 function Testlocked_factions:testThreePlayerSeatsAndLandlordSkills()
   local room = startRoom(3, nil, nil, nil, true, Modes.landlord)
   local first, second, third = table.unpack(room.players)
+  lu.assertEquals(Hidden.chance(second.ai, first), 1)
+  lu.assertEquals(Hidden.chance(second.ai, third), 0)
+  lu.assertEquals(Hidden.chance(first.ai, third), 1)
   lu.assertEquals(second:getMark("__heg_kingdom"), third:getMark("__heg_kingdom"))
   lu.assertNotEquals(first:getMark("__heg_kingdom"), second:getMark("__heg_kingdom"))
   for _, player in ipairs(room.players) do
@@ -357,6 +361,9 @@ function Testlocked_factions:testFourPlayerFormationAndSiege()
     local first, second, third, fourth = table.unpack(room.players)
     local teammate, opponent = alternate and third or second, alternate and second or third
     FkTest.runInRoom(function()
+      lu.assertAlmostEquals(Hidden.chance(first.ai, teammate), 2 / 3, 1e-8)
+      teammate:revealGeneral(false)
+      lu.assertEquals(Hidden.chance(first.ai, opponent), 1)
       for _, player in ipairs(room.players) do player:revealGeneral(false) end
     end)
     lu.assertTrue(H.compareKingdomWith(first, teammate))
@@ -518,7 +525,7 @@ local function startHumanVsAI(humanCount, robotCount)
           self.notifyMoveFocus = notify
           for _, player in ipairs(req.players) do
             local prop = req.data[player.id].component.model.prop
-            lu.assertStrContains(prop.prompt, "#QiaoChooseLockedKingdom")
+            lu.assertTrue(prop.prompt:startsWith("#QiaoChooseLockedKingdomNoWild:::"))
             lu.assertEquals(#prop.generals, 2)
             if player.serverplayer:getState() ~= fk.Player_Robot then
               FkTest.setNextReplies(player, { req.default_reply[player.id] })
@@ -558,6 +565,10 @@ function Testlocked_factions:testHumanVsAIEqualFactionsExceedNormalCapWithoutTur
   local room, humans, robots = startHumanVsAI(5, 5)
   lu.assertEquals(humans, { 5 })
   lu.assertEquals(robots, { 5 })
+  lu.assertTrue(room:getBanner("qiao_wild_generals_banned"))
+  for _, name in ipairs(room.general_pile) do
+    lu.assertNotEquals(Fk.generals[name].kingdom, "wild")
+  end
   FkTest.runInRoom(function()
     local hidden = room.players[#room.players]
     for i = 1, #room.players - 1 do
@@ -570,6 +581,42 @@ function Testlocked_factions:testHumanVsAIEqualFactionsExceedNormalCapWithoutTur
     hidden:revealGeneral(false, true)
     lu.assertEquals(hidden.kingdom, hidden:getMark("__heg_init_kingdom"))
   end)
+end
+
+function Testlocked_factions:testFourPlayerNormalGameReportsWildExclusiveGeneralBan()
+  local ids = { 1, 2, 3, 4 }
+  for id = 5, 8 do ClientInstance:removePlayer({ id }) end
+  local logs = {}
+  local room = support.createRoom {
+    mode = Modes.collection,
+    backend = FkTest.createFakeRoom(ids),
+    realSelection = true,
+    settings = {
+      qiao_wild_count = 4,
+      _mode = { generalTimeout = 1 },
+    },
+    configure = function(current)
+      local sendLog = current.sendLog
+      function current:sendLog(log, ...)
+        table.insert(logs, log)
+        return sendLog(self, log, ...)
+      end
+    end,
+  }
+  local banLog = table.find(logs, function(entry)
+    return entry.type == "#QiaoFactionBan" or entry.type == "#QiaoFactionBanNoWild"
+  end)
+  lu.assertNotNil(banLog)
+  lu.assertEquals(banLog.type, "#QiaoFactionBanNoWild")
+  lu.assertTrue(room:getBanner("qiao_wild_generals_banned"))
+  lu.assertTrue(Selection.prompt(room):startsWith("#QiaoChooseGeneralsBansNoWild:::"))
+  for _, name in ipairs(room.general_pile) do
+    lu.assertNotEquals(Fk.generals[name].kingdom, "wild")
+  end
+  for _, player in ipairs(room.players) do
+    lu.assertNotEquals(Fk.generals[player:getMark("__heg_general")].kingdom, "wild")
+    lu.assertNotEquals(Fk.generals[player:getMark("__heg_deputy")].kingdom, "wild")
+  end
 end
 
 function Testlocked_factions:testHumanVsAIKeepsSingleExtraRobotTogether()
@@ -585,7 +632,15 @@ function Testlocked_factions:testHumanVsAISplitsMoreNumerousHumans()
 end
 
 function Testlocked_factions:testHumanVsAISplitsMoreNumerousRobots()
-  local _, humans, robots = startHumanVsAI(2, 5)
+  local room, humans, robots = startHumanVsAI(2, 5)
+  local bots = table.filter(room.players, function(p) return p.serverplayer:getState() == fk.Player_Robot end)
+  local robot, other = bots[1], bots[2]
+  local human = table.find(room.players, function(p) return not table.contains(bots, p) end)
+  lu.assertAlmostEquals(Hidden.chance(robot.ai, other), 0.6, 1e-8)
+  human.serverplayer:setState(fk.Player_Trust)
+  lu.assertEquals(Hidden.chance(robot.ai, human), 1)
+  other.serverplayer:setState(fk.Player_Online)
+  lu.assertAlmostEquals(Hidden.chance(robot.ai, other), 0.6, 1e-8)
   lu.assertEquals(humans, { 2 })
   lu.assertEquals(robots, { 2, 3 })
 end

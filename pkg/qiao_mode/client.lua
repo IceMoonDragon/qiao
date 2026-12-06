@@ -9,10 +9,13 @@ local ReqActiveSkill = require "ltk.core.request_type.active_skill"
 local RemovedTargets = require "packages.qiao.pkg.qiao_mode.rules.removed_targets"
 local ActiveSkillLimits = require "packages.qiao.pkg.qiao_mode.rules.active_skill_limits"
 local SkillPrelight = require "packages.qiao.pkg.qiao_mode.rules.skill_prelight"
-local TriggerSelection = require "packages.qiao.pkg.qiao_mode.rules.trigger_selection"
+local Selection = require "packages.qiao.pkg.qiao_mode.request_selection"
+local CardSelectionDialog = require "packages.qiao.pkg.qiao_mode.card_selection_dialog"
+local TargetRoles = require "packages.qiao.pkg.qiao_mode.target_roles"
 local SkillButtons = require "packages.qiao.pkg.qiao_mode.rules.skill_buttons"
 local SkillStatus = require "packages.qiao.pkg.qiao_mode.skill_status"
 local SkillSources = require "packages.qiao.pkg.qiao_mode.rules.skill_sources"
+local SkillSourceLabels = require "packages.qiao.pkg.qiao_mode.rules.skill_source_labels"
 local Han = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_han"
 local Ci = require "packages.qiao.pkg.qiao_generals.util.jin_ci"
 local Deck = require "packages.qiao.pkg.qiao_generals.util.jin_deck"
@@ -21,6 +24,7 @@ local Ascension = require "packages.qiao.pkg.qiao_mode.rules.ascension"
 local Cards = require "packages.qiao.pkg.qiao_mode.rules.cards"
 local FaqRules = require "packages.qiao.pkg.qiao_mode.rules.faq_core_rules"
 local OnlyAs = require "packages.qiao.pkg.qiao_mode.rules.only_as"
+local Ban = require "packages.qiao.pkg.qiao_mode.rules.faction_ban"
 local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
 local Versions = require "packages.qiao.pkg.qiao_mode.rules.general_versions"
 local MountDistance = require "packages.qiao.pkg.qiao_cards.mount_distance"
@@ -58,177 +62,20 @@ local function checkCommanderCost(request, targetValidity, check)
   return check()
 end
 
-local function activeSelectionSkill(request)
-  if not Modes.inRoom(request.room) or request.sub_selection_flag
-    or not TriggerSelection.applies(request.skill_name, request.extra_data) then return end
-  local skill = Fk.skills[request.skill_name]
-  if skill:isInstanceOf(ActiveSkill) then return skill end
-end
-
-local function canReplaceTarget(request)
-  local skill = activeSelectionSkill(request)
-  return skill ~= nil and skill:getMaxTargetNum(request.player) == 1
-end
-
-local function skillTargetRequest(base, name)
-  local request = base:subclass(name)
-
-  function request:targetValidity(pid)
-    if RemovedTargets.inMode(self.room)
-      and RemovedTargets.isRemoved(self.room:getPlayerById(pid)) then return false end
-    if self.selected_targets and #self.selected_targets > 0 and canReplaceTarget(self) then
-      -- 目标上限为一时，以替换后的空列表判断候选，保留技能原有的目标筛选。
-      local previous = self.selected_targets
-      self.selected_targets = {}
-      local ok, valid = pcall(base.targetValidity, self, pid)
-      self.selected_targets = previous
-      if not ok then error(valid, 0) end
-      return valid
-    end
-    return checkCommanderCost(self, base.targetValidity, function() return base.targetValidity(self, pid) end)
-  end
-
-  function request:selectCard(cid, data)
-    local skill = activeSelectionSkill(self)
-    if data.selected and skill and skill:getMaxCardNum(self.player) == 0 then return end
-    return base.selectCard(self, cid, data)
-  end
-
-  function request:selectTarget(pid, data)
-    if data.selected and canReplaceTarget(self) then
-      if table.contains(self.selected_targets, pid) or not self:targetValidity(pid) then return end
-      self.selected_targets = {}
-      self.scene:unselectAllTargets()
-    end
-    return base.selectTarget(self, pid, data)
-  end
-
-  return request
-end
-
-local QiaoPlayCard = skillTargetRequest(ReqPlayCard, "QiaoPlayCard")
+local QiaoPlayCard = ReqPlayCard:subclass("QiaoPlayCard")
 -- 锁定本体按 class.name 识别「使用牌」请求，例如禁止用牌的界面提示。
-local QiaoUseCard = skillTargetRequest(ReqUseCard, ReqUseCard.name)
-local QiaoActiveSkill = skillTargetRequest(ReqActiveSkill, "QiaoActiveSkill")
+local QiaoUseCard = ReqUseCard:subclass(ReqUseCard.name)
+local QiaoActiveSkill = ReqActiveSkill:subclass("QiaoActiveSkill")
+-- The server's AI uses the shared equipment-response handler as well.
+local ResponseCard = require "packages.qiao.pkg.qiao_mode.response_card"
+local QiaoResponseCard = ResponseCard:subclass(ReqResponseCard.name)
 
-local function usesTriggerSelection(request)
-  return Modes.inRoom(request.room) and not request.sub_selection_flag
-    and TriggerSelection.applies(request.skill_name, request.extra_data, request.cancelable)
+function QiaoPlayCard:targetValidity(pid)
+  return checkCommanderCost(self, ReqPlayCard.targetValidity, function() return ReqPlayCard.targetValidity(self, pid) end)
 end
 
-local function uniqueItem(items, valid)
-  local found
-  for id, item in pairs(items) do
-    if item.enabled and valid(id) then
-      if found ~= nil then return nil end
-      found = id
-    end
-  end
-  return found
-end
-
-local function selectUniqueTarget(request, skill, user)
-  if #request.selected_targets ~= 0 or skill:getMinTargetNum(user) ~= 1 then return false end
-  local id = uniqueItem(request.scene:getAllItems("Photo"), function(id) return request:targetValidity(id) end)
-  if id == nil then return false end
-  request:selectTarget(id, { selected = true })
-  return true
-end
-
-local function withoutAutoTarget(data)
-  if type(data) ~= "table" or not data.autoTarget then return data end
-  data = table.simpleClone(data)
-  data.autoTarget = false
-  return data
-end
-
-function QiaoActiveSkill:selectUniqueCandidates()
-  local skill = Fk.skills[self.skill_name]
-  local function selectCard()
-    if #self.pendings ~= 0 or skill:getMinCardNum(self.player) ~= 1 then return end
-    local id = uniqueItem(self.scene:getAllItems("CardItem"), function(id) return self:cardValidity(id) end)
-    if id ~= nil then
-      self:selectCard(id, { selected = true })
-      self:initiateTargets()
-      return true
-    end
-  end
-
-  local cardSelected = selectCard()
-  local card = self:getUsingCard()
-  local user = self.player
-  if card and self.extra_data and self.extra_data.fix_user then
-    user = self.room:getPlayerById(self.extra_data.fix_user) or user
-  end
-  local targetSkill = card and card:getSkill(user) or skill
-  if selectUniqueTarget(self, targetSkill, user) then
-    selectCard()
-    return true
-  end
-  return cardSelected
-end
-
-function QiaoActiveSkill:refreshAfterUniqueSelection()
-  -- Refresh only after an actual automatic selection. View-as interactions
-  -- send incremental UI data, so a redundant refresh can discard new entries.
-  if self:selectUniqueCandidates() then
-    self:refreshInteraction()
-    self:updateButtons()
-    self:updatePrompt()
-  end
-end
-
-function QiaoActiveSkill:setup(ignoreInteraction, data)
-  if not usesTriggerSelection(self) then return ReqActiveSkill.setup(self, ignoreInteraction, data) end
-  ReqActiveSkill.setup(self, ignoreInteraction)
-  self:refreshAfterUniqueSelection()
-end
-
-function QiaoActiveSkill:update(elemType, id, action, data)
-  if not usesTriggerSelection(self) then return ReqActiveSkill.update(self, elemType, id, action, data) end
-  if elemType == "Button" and id == "OK" and not self:feasible() then return false end
-  local result = ReqActiveSkill.update(self, elemType, id, action, withoutAutoTarget(data))
-  if elemType == "Interaction" or ((elemType == "CardItem" or elemType == "Photo") and data.selected) then
-    self:refreshAfterUniqueSelection()
-  end
-  return result
-end
-
-local function usesTriggerCard(request)
-  return Modes.inRoom(request.room) and request.extra_data and request.extra_data.qiao_trigger_use
-end
-
-function QiaoUseCard:selectTriggerTarget()
-  local card = self:getUsingCard()
-  if card then
-    selectUniqueTarget(self, card:getSkill(self.player), self.player)
-    self:updateButtons()
-    self:updatePrompt()
-  end
-end
-
-function QiaoUseCard:setup()
-  ReqUseCard.setup(self)
-  if not usesTriggerCard(self) then return end
-  for _, item in pairs(self.scene:getAllItems("SkillButton")) do
-    if item.enabled then return end
-  end
-  local id = uniqueItem(self.scene:getAllItems("CardItem"), function(id) return self:cardValidity(id) end)
-  if id ~= nil and #(Fk:getCardById(id).special_skills or {}) == 0 then
-    self:selectCard(id, { selected = true })
-    self:initiateTargets()
-    self:selectTriggerTarget()
-  end
-end
-
-function QiaoUseCard:update(elemType, id, action, data)
-  if not usesTriggerCard(self) or self.sub_selection_flag then
-    return ReqUseCard.update(self, elemType, id, action, data)
-  end
-  if elemType == "Button" and id == "OK" and not self:feasible() then return false end
-  local result = ReqUseCard.update(self, elemType, id, action, withoutAutoTarget(data))
-  if elemType == "CardItem" and data.selected and not self.sub_selection_flag then self:selectTriggerTarget() end
-  return result
+function QiaoUseCard:targetValidity(pid)
+  return checkCommanderCost(self, ReqUseCard.targetValidity, function() return ReqUseCard.targetValidity(self, pid) end)
 end
 
 --- virtual_viewas 的候选牌名可用性要按当前请求的 extra_data 复核。
@@ -316,6 +163,12 @@ function QiaoClient:playerDetailSkills(playerId)
   return skills
 end
 
+function QiaoClient:playerDetailData(playerId)
+  local player = self:getPlayerById(playerId)
+  return { skills = self:playerDetailSkills(playerId),
+    commanders = player and player:getTableMark(Commander.DESCRIPTION_MARK) or {} }
+end
+
 -- Observer clients can receive a second, private skill notification. Record
 -- the public source separately because the native client merges both lists.
 function QiaoClient:addSkill(data)
@@ -340,6 +193,7 @@ function QiaoClient:handleSetPlayerMark(data)
   if SkillStatus.watches(data[2]) or data[2] == Han.MARK then
     self:notifyUI("QiaoSkillStatusChanged", {})
   end
+  if data[2] == Commander.DESCRIPTION_MARK then self:notifyUI("QiaoPlayerDetailSkillsChanged", {}) end
   if hiddenGeneralMarks[data[2]] and Self and data[1] == Self.id then
     self:notifyUI("QiaoOwnHiddenGeneralsChanged", {})
   end
@@ -356,6 +210,7 @@ function QiaoClient:sendDataToUI(data)
   self:notifyUI("QiaoOwnHiddenGeneralsChanged", {})
   self:notifyUI("QiaoDiscardChanged", {})
   self:notifyUI("QiaoSelectionFinished", {})
+  self:notifyUI("QiaoNewGame", {})
 end
 
 function QiaoClient:skillStates(playerId)
@@ -535,6 +390,11 @@ function QiaoPlayCard:update(elemType, id, action, data)
   return ReqPlayCard.update(self, elemType, id, action, data)
 end
 
+Selection.install(QiaoPlayCard, {})
+Selection.install(QiaoUseCard, { cardRequest = true })
+Selection.install(QiaoActiveSkill, {})
+Selection.install(QiaoResponseCard, { cardRequest = true, response = true })
+
 local roomSummaryInstalled = false
 local function installRoomSummary()
   if roomSummaryInstalled or not GetUIDataOfSettings then return end
@@ -552,7 +412,7 @@ local function installRoomSummary()
     local hidden = {
       [Ascension.lordSetting] = capacity < FaqRules.MIN_LORD_PLAYERS,
       qiao_wild_count = capacity < Versions.MIN_WILD_PLAYERS,
-      [FaqRules.seatLuckSetting] = capacity < FaqRules.BONUS_LUCK_MIN_PLAYERS,
+      [FaqRules.seatLuckSetting] = capacity < FaqRules.MIN_COMPENSATION_SEAT,
       watchNextDeputy = room:getSettings("revealAllOnStart") == true,
     }
     return table.map(groups, function(group)
@@ -586,6 +446,7 @@ function QiaoClient:syncStartRoster(data)
   -- 对局页面在 ArrangeSeats 前按名单顺序建立头像，本人先占右下角。
   self.players = players
   self.alive_players = table.simpleClone(players)
+  self:notifyUI("QiaoNewGame", {})
 end
 
 function QiaoClient:initialize(client)
@@ -595,7 +456,13 @@ function QiaoClient:initialize(client)
   self:addCallback("QiaoStartRoster", self.syncStartRoster)
   self:addRequestHandler("PlayCard", QiaoPlayCard)
   self:addRequestHandler("AskForUseCard", QiaoUseCard)
+  self:addRequestHandler("AskForResponseCard", QiaoResponseCard)
   self:addRequestHandler("AskForUseActiveSkill", QiaoActiveSkill)
+end
+
+function QiaoClient:startGame()
+  BaseClient.startGame(self)
+  self:notifyUI("QiaoNewGame", {})
 end
 
 function QiaoClient:playCard(data)
@@ -669,6 +536,33 @@ function QiaoClient:guestCardFactions()
   return Guest.replacementFactionsForDisplay(allowed)
 end
 
+--- 牌面势力字与阴阳鱼只按本局可用势力绘制，不受客将插画开关影响。
+function QiaoClient:displayCardFactions()
+  local allowed = self:getBanner("all_kingdoms")
+  if type(allowed) ~= "table" then return {} end
+  local result = {}
+  local replacement = Guest.replacementEnabled(self)
+  for name in pairs(Fk.generals) do
+    local entry = Guest.resolve(name, allowed, replacement)
+    -- 无可用势力的牌传空列表；野心家按印刷的“野”显示，不参与常规势力配对。
+    if not (entry and entry.wild) then
+      result[name] = Guest.resolvedFactions(entry) or {}
+    end
+  end
+  return result
+end
+
+function QiaoClient:guessableKingdoms()
+  local allowed = self:getBanner("all_kingdoms")
+  if type(allowed) ~= "table" or #allowed == 0 then return {} end
+  local result = { "unknown" }
+  for _, kingdom in ipairs(allowed) do
+    if Ban.isKnown(kingdom) then table.insertIfNeed(result, kingdom) end
+  end
+  table.insert(result, "wild")
+  return result
+end
+
 -- 读取客户端同步的实体弃牌堆。桌面动画消失时，这些牌可能仍在堆中。
 function QiaoClient:discardCardsForDisplay()
   local cards = {}
@@ -702,6 +596,30 @@ function QiaoClient:discardCardsForDisplay()
     end
   end
   return cards
+end
+
+--- 可见实体牌的应变／合纵显示标记。调用方负责只在牌面可见时使用。
+function QiaoClient:cardDisplayMarks(id)
+  local card = Fk:getCardById(id, true)
+  if not card then return {} end
+  local marks = {}
+  for index, entry in ipairs(Adaptation.displayEntries(card)) do
+    local key = Adaptation.markKey(index, entry.condition)
+    if card:getMark(key) == 0 then
+      table.insert(marks, { k = key, v = Adaptation.markValue(entry) })
+    end
+  end
+  if Cards.isHeji(card) and not Cards.hasAllianceMark(card) then
+    table.insert(marks, { k = Cards.ALLIANCE_PUBLIC, v = 1 })
+  elseif not Cards.hasAllianceMark(card) and not Cards.isHeji(card)
+    and Self and Self:hasShownSkill("qiao__skill_wu054_2")
+    and table.contains(Self:getCardIds(Player.Hand), id) then
+    local viewCard = Fk:getCardById(id)
+    if viewCard and viewCard.color == Card.Red then
+      table.insert(marks, { k = Cards.ALLIANCE_PUBLIC, v = 1 })
+    end
+  end
+  return marks
 end
 
 function QiaoClient:setCardMark(data)
@@ -749,27 +667,58 @@ local function isQiaoMode()
   return Modes.inRoom(room)
 end
 
+function QiaoClient:addCardUseHistory(data)
+  BaseClient.addCardUseHistory(self, data)
+  if isQiaoMode() then
+    self:notifyUI("QiaoSkillStatusChanged", {})
+  end
+end
+
+function QiaoClient:setCardUseHistory(data)
+  BaseClient.setCardUseHistory(self, data)
+  if isQiaoMode() then
+    self:notifyUI("QiaoSkillStatusChanged", {})
+  end
+end
+
+function QiaoClient:handleSetCurrent(data)
+  BaseClient.handleSetCurrent(self, data)
+  if isQiaoMode() then
+    self:notifyUI("QiaoSkillStatusChanged", {})
+  end
+end
+
 local getTargetTip = LtkUI.getTargetTip
 function LtkUI:getTargetTip(id)
   local tips = getTargetTip(self, id)
   local client = ClientInstance
   local handler = client and client.current_request_handler
-  if not handler or not isQiaoMode() or client.observing or client.replaying
+  if not handler or handler.finished or not isQiaoMode() or client.observing or client.replaying
     or not handler:isInstanceOf(ReqActiveSkill)
     or handler:isInstanceOf(ReqResponseCard) and not handler:isInstanceOf(ReqUseCard) then return tips end
 
-  local player = handler.player
-  local fixedUser = handler.extra_data and handler.extra_data.fix_user
-  if fixedUser and fixedUser ~= player.id then return tips end
   local photo = handler.scene:getAllItems("Photo")[id]
-  if not photo or not (photo.enabled or photo.selected) then return tips end
+  if not photo then return tips end
+  local role = TargetRoles.label(handler, id)
+  if not role and not (photo.enabled or photo.selected) then return tips end
   local room = Fk:currentRoom()
   local target, card = room:getPlayerById(id), handler:getUsingCard()
-  if not card or not RemovedTargets.isPresent(target) then return tips end
+  if not RemovedTargets.isPresent(target) then return tips end
 
   tips = type(tips) == "table" and tips or {}
   local seen = {}
   for _, tip in ipairs(tips) do seen[tip.content] = true end
+  local function append(label)
+    if not label or seen[label] then return end
+    seen[label] = true
+    table.insert(tips, { content = label, type = "warning", qiaoPreview = true })
+  end
+  append(role or TargetRoles.label(handler, id, card))
+
+  local player = handler.player
+  local fixedUser = handler.extra_data and handler.extra_data.fix_user
+  if not card or not (photo.enabled or photo.selected) or (fixedUser and fixedUser ~= player.id) then return tips end
+
   local function appendFrom(owner, metadata)
     for _, skill in ipairs(owner:getAllSkills()) do
       local skeleton = skill:getSkeleton()
@@ -778,10 +727,7 @@ function LtkUI:getTargetTip(id)
         local label = Fk:translate("qiao_can_trigger_on_target"):gsub("%%arg", function()
           return Fk:translate(skeleton.name)
         end)
-        if not seen[label] then
-          seen[label] = true
-          table.insert(tips, { content = label, type = "warning", qiaoPreview = true })
-        end
+        append(label)
       end
     end
   end
@@ -792,7 +738,28 @@ function LtkUI:getTargetTip(id)
   return tips
 end
 
-Fk:loadTranslationTable { qiao_can_trigger_on_target = "可%arg" }
+Fk:loadTranslationTable {
+  qiao_can_trigger_on_target = "可%arg",
+  qiao_choose_more_cards = "需要再选择%arg张牌",
+  qiao_choose_more_targets = "再选择%arg个角色",
+}
+
+-- 原生水印依赖请求类名；汉晋子类按实际操作和执行者查询同一组禁止技。
+local function cardProhibitReason(player, card, method, suffix)
+  if not player then return "" end
+  for _, skill in ipairs(Fk:currentRoom().status_skills[ProhibitSkill] or Util.DummyTable) do
+    if skill[method](skill, player, card) then
+      local name = SkillSourceLabels.prohibitionSource(skill, player)
+      local label = Fk:translate(name)
+      if label ~= name then return label .. suffix end
+      if name:startsWith("#") and name:endsWith("_prohibit") then
+        return Fk:translate(name:sub(2, -10)) .. suffix
+      end
+      return name
+    end
+  end
+  return ""
+end
 
 local getCardProhibitReason = LtkUI.getCardProhibitReason
 function LtkUI:getCardProhibitReason(id)
@@ -802,14 +769,14 @@ function LtkUI:getCardProhibitReason(id)
     local playing = handler:isInstanceOf(ReqPlayCard)
     if card and (playing or card:matchPattern(handler.pattern or ".")) then
       local player = handler.player
-      local using = handler:isInstanceOf(ReqUseCard)
+      local using = playing or handler:isInstanceOf(ReqUseCard)
       local fixedUser = using and handler.extra_data and handler.extra_data.fix_user
       if fixedUser then player = Fk:currentRoom():getPlayerById(fixedUser) end
       local label = OnlyAs.prohibitionLabel(player, card)
-      if label then
-        local method = using and "method_use" or "method_response_play"
-        return label .. Fk:translate("prohibit") .. Fk:translate(method)
-      end
+      local method = using and "method_use" or "method_response_play"
+      local suffix = Fk:translate("prohibit") .. Fk:translate(method)
+      if label then return label .. suffix end
+      return cardProhibitReason(player, card, using and "prohibitUse" or "prohibitResponse", suffix)
     end
   end
   return getCardProhibitReason(self, id)
@@ -868,6 +835,11 @@ function QiaoClient:parseMsg(msg, nocolor, visible_data)
 end
 
 function QiaoClient:notifyUI(command, data)
+  if command == "UpdateRequestUI" and data._type == "Room" then
+    BaseClient.notifyUI(self, "QiaoSelectionHint", data.qiaoSelectionMissing or { 0, 0 })
+  elseif command == "CancelRequest" or command == "GameOver" or command == "ChangeSelf" then
+    BaseClient.notifyUI(self, "QiaoSelectionHint", { 0, 0 })
+  end
   if self.settings and Modes.isLocked(self:getSettings("gameMode")) then
     if command == "CustomDialog" then
       local model = data.component and data.component.model
@@ -890,6 +862,23 @@ function QiaoClient:notifyUI(command, data)
     and data[3][1] == 1 and data[3][2] == 1 and isQiaoMode() then
     -- Keep the server request and its AI strategy. Let the room choose where to display it.
     return BaseClient.notifyUI(self, "QiaoSingleChoice", data)
+  end
+  if command == "AskForOptions" and data[5] == "qiao__skill_am_wei077_2" and isQiaoMode() then
+    -- Keep the native AskForOptions reply format and route only its presentation to a popup.
+    return BaseClient.notifyUI(self, "CustomDialog", {
+      component = {
+        url = "packages/qiao/pkg/qiao_mode/qml/ShanzhuanChoiceBox.qml",
+        prop = { choices = data[1], allChoices = data[2], prompt = data[6] },
+      },
+    })
+  end
+  if self.settings and Modes.inRoom(self) then
+    local selection = CardSelectionDialog.properties(command, data)
+    if selection then
+      return BaseClient.notifyUI(self, "CustomDialog", {
+        component = { url = "packages/qiao/pkg/qiao_mode/qml/QiaoCardSelectionBox.qml", prop = selection },
+      })
+    end
   end
   if (command == "AddSkill" or command == "LoseSkill") and data[3]
     and isQiaoMode() and not SkillPrelight.canPrelight(data[2]) then
@@ -931,7 +920,8 @@ function QiaoClient:notifyUI(command, data)
   end
   BaseClient.notifyUI(self, uiCommand, data)
   local textMark = command == "SetPlayerMark" and data[2]:startsWith("@") and not data[2]:startsWith("@!")
-  local rangeChanged = command == "PropertyUpdate" and (data[2] == "kingdom" or data[2] == "dead")
+  local rangeChanged = command == "PropertyUpdate"
+    and (data[2] == "kingdom" or data[2] == "dead" or data[2] == "phase")
   if (textMark or rangeChanged) and isQiaoMode() then
     -- A native mark can be updated in place, and attack range can depend on another seat.
     BaseClient.notifyUI(self, "QiaoSkillStatusChanged", {})

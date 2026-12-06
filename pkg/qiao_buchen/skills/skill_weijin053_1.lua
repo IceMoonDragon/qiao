@@ -1,11 +1,12 @@
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local skill = fk.CreateSkill { name = "qiao__skill_weijin053_1" }
 skill.qiaoImplemented = true
 local B = require "packages.qiao.pkg.qiao_buchen.util"
 local function candidates(p, data)
   return table.filter(p.room:getPresentPlayers(), function(to)
+    if table.contains(data:getAllTargets(), to) then return false end
+    if to == p then return Discard.discardableCount(p, {include_equip = true, skill_name = skill.name}) > 0 end
     return not to:isNude()
-      and not table.contains(data:getAllTargets(), to)
-      and (to ~= p or table.find(p:getCardIds("he"), function(id) return not p:prohibitDiscard(id) end))
   end)
 end
 skill:addEffect(fk.TargetSpecified, {
@@ -25,10 +26,13 @@ skill:addEffect(fk.TargetSpecified, {
     if to == p then
       p.room:askToDiscard(
         p,
-        { min_num = 1, max_num = 1, include_equip = true, cancelable = false, skill_name = skill.name }
+        { min_num = 1, max_num = 1, include_equip = true, cancelable = false, skill_name = skill.name, prompt = "#qiao_qizhi-self" }
       )
     else
-      local id = p.room:askToChooseCard(p, { target = to, flag = "he", skill_name = skill.name })
+      local id = p.room:askToChooseCard(p, {
+        target = to, flag = "he", skill_name = skill.name,
+        prompt = "#qiao_qizhi-card::" .. to.id .. ":" .. skill.name,
+      })
       p.room:throwCard(id, skill.name, to, p)
     end
     if not to.dead then to:drawCards(1, skill.name) end

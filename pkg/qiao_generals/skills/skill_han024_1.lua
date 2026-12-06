@@ -2,6 +2,7 @@
 -- 当你对其他角色造成伤害时，或受到其他角色造成的伤害时，若其体力值大于等于你，
 -- 你可以弃置一张红色牌，然后令此伤害+1或-1。
 
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local Selection = require "packages.qiao.pkg.qiao_mode.rules.trigger_selection"
 
 local skill = fk.CreateSkill {
@@ -11,13 +12,27 @@ skill.qiaoImplemented = true
 
 local OPT_PLUS = "#qiao__skill_han024_1-plus"
 local OPT_MINUS = "#qiao__skill_han024_1-minus"
+local SELECT_SKILL = "#qiao__skill_han024_1_select"
 
 local function discardableRed(player)
-  return table.filter(player:getCardIds("he"), function(id)
-    local card = Fk:getCardById(id)
-    return card ~= nil and card.color == Card.Red and not player:prohibitDiscard(id)
-  end)
+  return Discard.discardableCards(player, {include_equip = true, pattern = ".|.|red", skill_name = skill.name})
 end
+
+skill:addAuxActiveSkill(SELECT_SKILL, {
+  include_equip = true,
+  expand_pile = Discard.discardSkillPile,
+  card_num = 1,
+  target_num = 0,
+  interaction = function(self)
+    local choices = (self._extra_data and self._extra_data.isDealing == false)
+      and { OPT_MINUS, OPT_PLUS }
+      or { OPT_PLUS, OPT_MINUS }
+    return UI.ComboBox { choices = choices }
+  end,
+  card_filter = function(self, player, to_select, selected)
+    return #selected == 0 and table.contains(discardableRed(player), to_select)
+  end,
+})
 
 local function makeEffect(isDealing)
   return {
@@ -31,22 +46,16 @@ local function makeEffect(isDealing)
     on_cost = function(self, event, target, player, data)
       local room = player.room
       local other = isDealing and data.to or data.from
-      local legal = discardableRed(player)
-      local all = player:getCardIds("he")
-      -- 使用原生选牌＋选项面板；空回复保留本次不发动的权利。
-      local reply = room:askToCustomDialog(player, {
-        skill_name = skill.name,
-        component = {
-          uri = "LunarLtk.Pages.Popups", name = "ChooseCardsAndChoiceBox",
-          model = { uri = "LunarLtk.Models.Popups", name = "ChooseCardsAndChoiceModel", prop = {
-            cards = all, disabledCards = table.filter(all, function(id) return not table.contains(legal, id) end),
-            choices = { OPT_PLUS, OPT_MINUS }, cancelChoices = { "Cancel" },
-            prompt = "#qiao__skill_han024_1-discard::" .. other.id,
-          } },
-        },
+      -- 在底部主选牌区合并显示手牌与合法红色装备，并在同一操作栏选择增减伤分支。
+      local ok, reply = room:askToUseActiveSkill(player, {
+        skill_name = SELECT_SKILL,
+        prompt = "#qiao__skill_han024_1-discard::" .. other.id,
+        cancelable = true,
+        skip = true,
+        extra_data = { skillName = skill.name, isDealing = isDealing },
       })
-      if type(reply) ~= "table" then return false end
-      local cards, choice = reply.cards, reply.choice
+      if not ok or type(reply) ~= "table" then return false end
+      local cards, choice = reply.cards, reply.interaction
       if (choice == OPT_PLUS or choice == OPT_MINUS) and type(cards) == "table"
         and #cards == 1 and table.contains(discardableRed(player), cards[1]) then
         Selection.confirm(room, player)
@@ -61,7 +70,7 @@ local function makeEffect(isDealing)
       local cards, choice = cost.cards, cost.choice
       if type(cards) ~= "table" or #cards ~= 1 then return end
       -- 按通用消耗裁定：选定合法牌并执行弃置动作后，即视为已支付消耗。
-      room:throwCard(cards, skill.name, player, player)
+      if not Discard.payDiscardCost(player, cards, {include_equip = true, pattern = ".|.|red", skill_name = skill.name}) then return end
       if choice == OPT_PLUS then
         data:changeDamage(1)
       elseif choice == OPT_MINUS then

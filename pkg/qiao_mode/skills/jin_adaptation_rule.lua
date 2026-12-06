@@ -6,6 +6,7 @@
 -- 执行。规则由乘流在赋条目时按需加入房间；模式也可在开局统一 addSkill，二者
 -- 都以房间是否已有同名技能去重。
 local J = require "packages.qiao.pkg.qiao_generals.util.jin_adaptation"
+local MarkCards = require "packages.qiao.pkg.qiao_mode.rules.heg_mark_cards"
 
 local skill = fk.CreateSkill {
   name = "qiao__jin_adaptation_rule",
@@ -38,14 +39,11 @@ skill:addEffect(fk.CardUseFinished, {
     local receiver = room.current
     if receiver == nil or receiver.dead then return end
 
-    -- “获得此杀并摸一张牌”是“并”：只取得仍在处理区、本次使用仍可获得的实体
-    -- 材料；完全没有材料时两个操作都不能执行。纯虚拟牌不创建实体材料。
-    local ids = room:getSubcardsByRule(data.card, { Card.Processing })
-    if #ids == 0 then return end
-    local card = Fk:cloneCard(data.card.name, data.card.suit, data.card.number)
-    card:addSubcards(ids)
-    room:obtainCard(receiver, card, true, fk.ReasonJustMove, player, "qiao__skill_jin015_1")
-    if receiver.dead then return end
+    -- “获得此杀并摸一张牌”要求取得对应材料或国战标记后才摸牌。
+    local obtained, ids = MarkCards.obtain(room, receiver, data.card, {
+      proposer = player, skillName = "qiao__skill_jin015_1",
+    })
+    if not obtained or receiver.dead then return end
     for _, id in ipairs(ids) do
       if room:getCardOwner(id) ~= receiver then return end
     end
@@ -53,8 +51,7 @@ skill:addEffect(fk.CardUseFinished, {
   end,
 })
 
-Fk:loadTranslationTable {
-  ["qiao__jin_adaptation_rule"] = "晋应变结算",
-}
-
+-- 显示名由 skill_source_labels.lua 的 DISPLAY_NAME_SOURCES 统一映射至〖前驱〗
+-- （本骨架中唯一进入触发询问与战报的 CardUseFinished 效果专属于石苞〖前驱〗；
+-- 王濬〖乘流〗的 PreDamage 为纯 on_refresh，不产生技能提示或战报）。
 return skill

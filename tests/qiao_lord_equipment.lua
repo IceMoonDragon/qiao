@@ -7,6 +7,7 @@ local ReqUseCard = require "ltk.core.request_type.use_card"
 local ReqActiveSkill = require "ltk.core.request_type.active_skill"
 local Heg = require "packages.hegemony.util"
 local AllianceCards = require "packages.qiao.pkg.qiao_mode.rules.cards"
+local SkillStatus = require "packages.qiao.pkg.qiao_mode.skill_status"
 
 local CHIXIAO = "qiao__chixiao_sword"
 local JINXIU = "qiao__jinxiu_zhengpao"
@@ -388,6 +389,11 @@ function Testqiao_lord_equipment:testZhoujunPrepareChoiceAndTurnPersistence()
     lu.assertEquals(owner:getMaxCards(), math.max(owner.hp - 1, 0), "手牌上限-1")
     lu.assertEquals(Fk.skills["slash_skill"]:getMaxUseTime(
       owner, Player.HistoryPhase, Fk:cloneCard("slash")), 0, "出杀次数-1")
+    local states = SkillStatus.forPlayer(owner)
+    local sealState = table.find(states, function(state) return state.id == "qiao_zhoujun_status" end)
+    lu.assertEquals(sealState.title, "摸++ 杀- 留-")
+    lu.assertTrue(sealState.coloredModifiers)
+    lu.assertEquals(sealState.description, "州郡领兵印：\n本回合摸牌阶段摸牌数+2；\n本回合出牌阶段使用杀次数-1；\n本回合手牌上限-1。")
     client_room.run(room, function(clients)
       local me = table.find(clients, function(c) return c.id == owner.id end)
       lu.assertEquals(me:getMark("qiao_zhoujun_draw"), 2, "客户端读到公开摸牌修正")
@@ -397,7 +403,29 @@ function Testqiao_lord_equipment:testZhoujunPrepareChoiceAndTurnPersistence()
       "test", nil, true, owner)
     lu.assertEquals(owner:getMaxCards(), math.max(owner.hp - 1, 0),
       "失去装备后已建立的当回合修正仍保留")
-    room.logic:trigger(fk.TurnEnd, owner, {})
+
+    local jingce = "qiao__skill_wei032_1"
+    room:handleAddLoseSkills(owner, jingce, nil, false, true)
+    room.current = owner
+    owner.hp = 1
+    local choices, handLimitAtJingce = {}, nil
+    skill_test.withSkillRequests(room, "trigger", {
+      askToChoices = function(self, player, params, original)
+        if player == owner then table.insert(choices, table.simpleClone(params.choices)) end
+        return original(self, player, params)
+      end,
+    }, function()
+      skill_test.withSkillRequests(room, jingce, {
+        askToSkillInvoke = function()
+          handLimitAtJingce = owner:getMaxCards()
+          return true
+        end,
+      }, function()
+        room.logic:trigger(fk.TurnEnd, owner, TurnData:new(owner, "game_rule"))
+      end)
+    end)
+    lu.assertEquals(choices, {}, "领兵印的到期清理不应与精策一起弹出发动选择")
+    lu.assertEquals(handLimitAtJingce, 0, "精策触发时领兵印的修正仍有效")
     lu.assertEquals(owner:getMaxCards(), math.max(owner.hp, 0), "回合结束清除修正")
     lu.assertEquals(Fk.skills["slash_skill"]:getMaxUseTime(
       owner, Player.HistoryPhase, Fk:cloneCard("slash")), 1, "回合结束恢复出杀次数")
@@ -616,6 +644,67 @@ function Testqiao_lord_equipment:testZouyuProvidesJinkThenDelayedLoseHp()
     room.logic:trigger(fk.TurnEnd, attacker, {})
     room.logic:trigger(fk.TurnEnd, attacker, {})
     lu.assertEquals(endingInvocations, 0, "驺虞幡已离开装备区，回合末不得反复报发动")
+  end)
+end
+
+function Testqiao_lord_equipment:testXuehaiHelperRespondsWithEquippedSpade()
+  local room = FkTest.room
+  local owner, helper = p(1), p(3)
+  inRoom(function()
+    local pot = card(XUEHAI)
+    local spade = room:printCard("qiao__chixiao_sword", Card.Spade, 6)
+    local red = room:printCard("qiao__jinxiu_zhengpao", Card.Heart, 2)
+    room:moveCardTo(pot, Card.PlayerEquip, owner, fk.ReasonPut)
+    room:moveCardTo(spade, Card.PlayerEquip, helper, fk.ReasonPut)
+    room:moveCardTo(red, Card.PlayerEquip, helper, fk.ReasonPut)
+    owner.phase, room.current = Player.Play, owner
+
+    skill_test.withSkillRequests(room, XUEHAI_SKILL, {
+      askToResponse = function(self, player, params, original)
+        if player ~= helper then
+          FkTest.setNextReplies(player, { "" })
+          return original(self, player, params)
+        end
+        local reply
+        client_room.run(room, function(clients)
+          local board = Fk:getBoardGame(room:getSettings("gameMode"))
+          local client = board.client_klass:new(ClientInstance.client)
+          local request = client.request_handlers.AskForResponseCard
+          local ordinary = request:new(clients[player.seat], { "other", params.pattern, "", true })
+          ordinary:setup()
+          lu.assertNotNil(ordinary.scene:getAllItems("CardItem")[spade.id],
+            "普通打出请求默认列出装备区可用牌")
+          ordinary:_finish()
+
+          local handler = request:new(clients[player.seat], {
+            params.skill_name, params.pattern, params.prompt, params.cancelable, params.extra_data,
+          })
+          handler.change = {}
+          handler:setup()
+          local cards = handler.scene:getAllItems("CardItem")
+          lu.assertNotNil(cards[spade.id], "协助者的响应窗口应列出其装备区黑桃")
+          lu.assertTrue(cards[spade.id].enabled)
+          lu.assertFalse(cards[red.id] ~= nil and cards[red.id].enabled)
+          lu.assertNil(cards[pot.id], "不能选择持樽者的装备")
+          handler:update("CardItem", spade.id, "click", { selected = true })
+          lu.assertTrue(handler:feasible())
+          reply = confirmRequest(handler)
+          handler:_finish()
+        end)
+        FkTest.setNextReplies(helper, { reply })
+        return original(self, player, params)
+      end,
+    }, function()
+      room:handleUseCardReply(owner, FkTest.ReplyUseSkill(XUEHAI_SKILL))
+    end)
+    local responses = room.logic:getEventsOfScope(GameEvent.RespondCard, 2, function(event)
+      return event.data.from == helper and event.data.card.id == spade.id
+    end, Player.HistoryGame)
+    lu.assertEquals(#responses, 1, "这张装备牌应由协助者实际打出一次")
+    lu.assertEquals(room:getCardArea(spade.id), Card.DiscardPile)
+    lu.assertEquals(room:getCardArea(red.id), Card.PlayerEquip)
+    lu.assertEquals(owner.drank, 1)
+    lu.assertEquals(helper.drank or 0, 0)
   end)
 end
 
@@ -1111,4 +1200,47 @@ function Testqiao_lord_equipment:testXuehaiRecoverBypassesWineTurnLimit()
   lu.assertTrue(result.extra_data.analepticRecover)
   lu.assertEquals(room:getCardArea(spade.id), Card.DiscardPile)
 end
+function Testqiao_lord_equipment:testLordZhangjiaoWithSoldierGivesMarkedHandCard()
+  local room = FkTest.room
+  local owner, target = p(1), p(2)
+  local hand, before, reply
+  inRoom(function()
+    skill_test.installDualGenerals(room, owner, {
+      main = "qiao_heg__em_qun010", deputy = "blank_shibing", kingdom = "qun",
+    })
+    skill_test.installDualGenerals(room, target, {
+      main = "qiao_test__wei_1", deputy = "qiao_test__wei_2", kingdom = "wei",
+    })
+    hand = assert(table.find(room.draw_pile, function(id)
+      return AllianceCards.hasAllianceMark(Fk:getCardById(id))
+    end), "正式牌堆应有带合纵标记的牌")
+    room:obtainCard(owner, hand, true, fk.ReasonJustMove)
+    before = owner:getHandcardNum()
+    room.current = owner
+    room:setPlayerProperty(owner, "phase", Player.Play)
+    room.logic:trigger(fk.EventPhaseStart, owner, PhaseData:new { who = owner, phase = Player.Play })
+  end)
+  FkTest.runInClient(function()
+    local board = Fk:getBoardGame("qiao_heg_mode")
+    local request = board.client_klass:new(ClientInstance.client).request_handlers.PlayCard
+    local handler = request:new(ClientInstance:getPlayerById(owner.id))
+    handler:setup()
+    local buttons = handler.scene:getAllItems("SkillButton")
+    lu.assertNil(buttons["alliance&"])
+    lu.assertTrue(buttons["qiao__alliance"].enabled)
+    handler:selectSkill("qiao__alliance", { selected = true })
+    lu.assertTrue(handler:cardValidity(hand))
+    handler:selectCard(hand, { selected = true })
+    lu.assertTrue(handler:targetValidity(target.id))
+    handler:selectTarget(target.id, { selected = true })
+    lu.assertTrue(handler:feasible())
+    reply = confirmRequest(handler)
+    handler:_finish()
+  end)
+  inRoom(function() room:handleUseCardReply(owner, reply) end)
+  lu.assertIs(room:getCardOwner(hand), target)
+  lu.assertEquals(owner:getHandcardNum(), before, "交给已知异势力一张牌后应摸一张")
+  lu.assertEquals(owner:usedSkillTimes("qiao__alliance", Player.HistoryPhase), 1)
+end
+
 return { name = "qiao_lord_equipment" }

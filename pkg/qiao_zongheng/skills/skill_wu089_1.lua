@@ -1,3 +1,4 @@
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local skill = fk.CreateSkill { name = "qiao__skill_wu089_1" }
 
 skill:addEffect(fk.TargetConfirmed, {
@@ -11,15 +12,18 @@ skill:addEffect(fk.TargetConfirmed, {
     if p.dead or to.dead then return end
     local choices = {}
     if to.hp > p.hp then table.insert(choices, "qiao-yusui-hp") end
-    if table.find(to:getCardIds("he"), function(id) return not to:prohibitDiscard(id) end) then
+    local payment = {min_num = to.maxHp, max_num = to.maxHp, discard_mode = "cost", include_equip = true,
+      cancelable = false, skill_name = skill.name, prompt = "#qiao_yusui-discard:::" .. to.maxHp}
+    if Discard.check(to, payment).executable then
       table.insert(choices, "qiao-yusui-discard")
     end
     if #choices == 0 then return end
-    if room:askToChoice(p, { choices = choices, skill_name = skill.name }) == "qiao-yusui-hp" then
+    local choice = room:askToChoice(p, {choices = choices, skill_name = skill.name})
+    if not table.contains(choices, choice) then return end
+    if choice == "qiao-yusui-hp" then
       room:loseHp(to, to.hp - p.hp, skill.name)
     else
-      room:askToDiscard(to, { min_num = to.maxHp, max_num = to.maxHp, include_equip = true,
-        cancelable = false, skill_name = skill.name })
+      room:askToDiscard(to, payment)
     end
   end,
 })

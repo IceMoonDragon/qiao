@@ -1,6 +1,7 @@
 local C = require "packages.qiao.pkg.qiao_mode.rules.commander_retinue"
 local H = require "packages.hegemony.util"
 local G = require "packages.qiao.pkg.qiao_mode.rules.general_card_skills"
+local FaqRules = require "packages.qiao.pkg.qiao_mode.rules.faq_core_rules"
 
 -- 模式级公共规则。相关规则必须在所有包加载完成后挂到本技能的实际
 -- Skill 对象上；SkillSkeleton 的 related_skills 只是展示用的技能名表，
@@ -15,7 +16,10 @@ skill:addEffect(fk.GameStart, {
   end,
   on_refresh = function(self, event, target, player)
     local room = player.room
+    FaqRules.grant_seat_dianhou(room)
     C.reset(room)
+    for _, holder in ipairs(room.alive_players) do C.queueFactionChange(room, holder) end
+    C.flushConversions(room)
     C.refreshAvailability(room)
   end,
 })
@@ -47,7 +51,7 @@ skill:addEffect(fk.GeneralShown, {
     return target == player
   end,
   on_trigger = function(self, event, target, player, data)
-    C.onGeneralShown(player.room, player, data)
+    C.onPublicGeneralsChanged(player.room, player)
   end,
 })
 
@@ -58,7 +62,7 @@ local function pendingAbilitySource(room, use)
   local key = use.card:getMark(C.CARD_SOURCE_MARK)
   if type(key) ~= "string" or key == "" then return nil end
   local source = C.source(room, key)
-  if source == nil or use.card.name ~= source.card then return nil end
+  if source == nil or not C.sourceAcceptsCard(source, use.card.name) then return nil end
   if not C.abilityReserved(room, key) then return nil end
   return source, key
 end
@@ -81,12 +85,13 @@ skill:addEffect(fk.AfterCardUseDeclared, {
 })
 
 -- 兜底：询问返回的 use 若最终没有进入 room:useCard，临时占用不应跨回合。
+-- 回合开始先清理记录，避免把后台维护交给玩家排序或拖进额外阶段。
 skill:addEffect(fk.TurnStart, {
   global = true,
-  can_trigger = function(self, event, target, player)
+  can_refresh = function(self, event, target, player)
     return target == player
   end,
-  on_trigger = function(self, event, target, player)
+  on_refresh = function(self, event, target, player)
     C.clearReservations(player.room)
   end,
 })

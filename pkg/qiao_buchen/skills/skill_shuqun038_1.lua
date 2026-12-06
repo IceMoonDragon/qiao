@@ -16,6 +16,7 @@ local function contiguous(tos)
   return boundaries <= 1
 end
 skill:addEffect("active", {
+  prompt = "#qiao_duyun-activate",
   card_num = 0,
   max_phase_use_time = 1,
   card_filter = Util.FalseFunc,
@@ -39,7 +40,10 @@ skill:addEffect("active", {
     for _, holder in ipairs(tos) do
       if M.present(holder) and not holder:isKongcheng() then
         local cards =
-          room:askToCards(holder, { min_num = 1, max_num = 1, skill_name = skill.name, cancelable = false })
+          room:askToCards(holder, {
+            min_num = 1, max_num = 1, skill_name = skill.name, cancelable = false,
+            prompt = "#qiao_duyun-pass::" .. nextSeat(holder).id,
+          })
         if cards[1] then
           local to = nextSeat(holder)
           room:moveCardTo(cards, Card.Processing, nil, fk.ReasonPut, skill.name, nil, false, holder, nil, holder)
@@ -50,7 +54,7 @@ skill:addEffect("active", {
     for _, pass in ipairs(relay) do
       if room:getCardArea(pass.id) == Card.Processing then
         if M.present(pass.to) then
-          room:moveCardTo(pass.id, Card.PlayerHand, pass.to, fk.ReasonGive, skill.name, nil, false, pass.from)
+          room:moveCardTo(pass.id, Card.PlayerHand, pass.to, fk.ReasonGive, skill.name, nil, false, pass.from, nil, { pass.to })
         else
           room:moveCardTo(pass.id, Card.DiscardPile, nil, fk.ReasonPutIntoDiscardPile, skill.name)
         end

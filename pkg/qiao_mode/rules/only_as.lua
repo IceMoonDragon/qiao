@@ -38,6 +38,7 @@ M.RESTRICTED_MARK = "qiao_only_as_restricted"
 M.defs = {}
 M.def_order = {}
 M.counter = 0
+local shownSkillSources = {}
 
 local function trueName(name)
   local proto = Fk.all_card_types and Fk.all_card_types[name]
@@ -92,6 +93,8 @@ function M.define(key, spec)
   local def = {
     key = key,
     match = normalizeMatch(spec.match),
+    matches_card = spec.matches_card,
+    active_when_shown = spec.active_when_shown,
     conversions = normalizeConversions(spec.conversions),
     direct_zones = spec.direct_zones or "any",
     view_zones = spec.view_zones or { "hand", "handly" },
@@ -103,6 +106,10 @@ function M.define(key, spec)
   assert(#def.conversions > 0, "Only-as definition needs at least one conversion: " .. key)
   M.defs[key] = def
   if not table.contains(M.def_order, key) then table.insert(M.def_order, key) end
+  if def.active_when_shown then
+    assert(def.skill, "A shown-skill source needs its owning skill")
+    shownSkillSources[def.skill] = def
+  end
   return def
 end
 
@@ -343,6 +350,15 @@ end
 function M.installServer(room)
   if room == nil or room.qiaoOnlyAsInvalidityInstalled then return end
   room.qiaoOnlyAsInvalidityInstalled = true
+  -- 原生 handleUseCardReply 在 before_use 之前就会公示技能和明置。
+  -- 迟到的选择先检查状态，以免无效的转换泄漏暗将或产生发动记录。
+  local handleReply = room.handleUseCardReply
+  function room:handleUseCardReply(player, data, params)
+    local entry = type(data.card) == "table" and data.card.skill or data.special_skill
+    local def = shownSkillSources[entry]
+    if def and not (player:hasShownSkill(def.skill) and def.active_when_shown(player)) then return nil end
+    return handleReply(self, player, data, params)
+  end
   local origInvalidate = room.invalidateSkill
   function room:invalidateSkill(player, skill_name, temp, source_skill)
     local ret = origInvalidate(self, player, skill_name, temp, source_skill)
@@ -556,13 +572,24 @@ end
 function M.activeSources(player)
   if player == nil then return {} end
   local room = playerRoom(player)
-  if not M.isServer(room) then return clientSources(player) end
-  local sources = room:getTag(M.SOURCE_TAG) or {}
   local ret = {}
-  for _, source in pairs(sources) do
-    if source.holder == player.id then
-      local _, active = evaluate(room, source)
-      if active then table.insert(ret, source) end
+  if M.isServer(room) then
+    for _, source in pairs(room:getTag(M.SOURCE_TAG) or {}) do
+      if source.holder == player.id then
+        local _, active = evaluate(room, source)
+        if active then table.insert(ret, source) end
+      end
+    end
+  else
+    ret = clientSources(player)
+  end
+  -- 状态技依公开的技能、体力和标记即时判定，两端均无需扫描事件历史。
+  for _, def in pairs(shownSkillSources) do
+    if def.active_when_shown(player) and player:hasShownSkill(def.skill) then
+      table.insert(ret, {
+        uid = def.key .. ":" .. player.id, def = def.key, holder = player.id, skill = def.skill,
+        direct_zones = def.direct_zones, view_zones = def.view_zones,
+      })
     end
   end
   table.sort(ret, function(a, b) return a.uid < b.uid end)
@@ -584,6 +611,8 @@ end
 --- 实体牌是否匹配来源。牌名使用实体牌 trueName；不读取或改写牌名。
 function M.matches(source, card)
   if card == nil then return false end
+  local def = M.defs[source.def]
+  if def and def.matches_card and not def.matches_card(card) then return false end
   if source.cards ~= nil and not table.contains(source.cards, card.id) then return false end
   if not matchesList(card.trueName, valueOf(source, "names")) then return false end
   if not matchesList(card.suit, valueOf(source, "suits")) then return false end
@@ -1066,17 +1095,23 @@ function M.askRestricted(room, player, params)
   local pattern = params.pattern or "."
   local extra_data = params.extra_data
   M.clearAuthorization(room, player)
-  local actions, labels, byLabel = {}, {}, {}
+  local allowed = params.cards or {}
+  local labels, eligible, byCard, choiceLabels = {}, {}, {}, {}
   local function addLabel(action, label)
-    if byLabel[label] ~= nil then return end
-    byLabel[label] = action
-    table.insert(labels, label)
-    table.insert(actions, action)
+    local id = action.card
+    if not byCard[id] then
+      table.insert(eligible, id)
+      byCard[id] = {}
+      choiceLabels[tostring(id)] = {}
+    end
+    if byCard[id][label] then return end
+    byCard[id][label] = action
+    table.insert(choiceLabels[tostring(id)], label)
+    table.insertIfNeed(labels, label)
   end
-  for index, cardId in ipairs(params.cards or {}) do
+  for _, cardId in ipairs(allowed) do
     local entity = Fk:getCardById(cardId)
     if entity ~= nil then
-      local prefix = M.restrictedLabel(entity) .. "："
       local directOk = Exppattern:Parse(pattern):match(entity)
       if directOk then
         if mode == "response" then
@@ -1087,7 +1122,7 @@ function M.askRestricted(room, player, params)
       end
       if directOk then
         addLabel({ kind = "direct", card = cardId },
-          prefix .. (mode == "response" and "打出【" or "使用【")
+          (mode == "response" and "打出【" or "使用【")
             .. Fk:translate(entity.name) .. "】")
       end
       for _, action in ipairs(M.actionsForCard(room, player, cardId, mode,
@@ -1095,26 +1130,31 @@ function M.askRestricted(room, player, params)
         if M.targetAllowedInRequest(player, action.target, cardId, mode, pattern, extra_data) then
           local conv = Fk.all_card_types[action.target]
           addLabel({ kind = "convert", card = cardId, target = action.target, uid = action.uid },
-            prefix .. "将【" .. Fk:translate(entity.name) .. "】当【"
+            "将【" .. Fk:translate(entity.name) .. "】当【"
               .. Fk:translate(conv and conv.name or action.target) .. "】"
               .. (mode == "response" and "打出" or "使用"))
         end
       end
     end
   end
-  if #labels == 0 then return nil end
-  local choice = room:askToChoice(player, {
-    choices = labels,
+  if #allowed == 0 then return nil end
+  local required = params.cancelable == false and #eligible > 0
+  local default = required and "OK" or (#eligible > 0 and "Cancel" or "OK")
+  table.insert(labels, 1, default)
+  local selected, choice = room:askToChooseCardsAndChoice(player, {
+    cards = eligible, all_cards = allowed, choices = labels, default_choice = default,
+    min_num = required and 1 or 0, max_num = 1,
     skill_name = params.skill_name or M.RULE_SKILL,
     prompt = params.prompt or "#qiao_only_as_choose",
-    cancelable = params.cancelable ~= false,
+    filter_skel_name = M.RULE_SKILL, extra_data = { choicesByCard = choiceLabels },
   })
-  local action = byLabel[choice]
+  local id = type(selected) == "table" and #selected == 1 and selected[1]
+  if required and choice == "OK" and byCard[id] then choice = choiceLabels[tostring(id)][1] end
+  local action = byCard[id] and byCard[id][choice]
   if action == nil then
     M.clearAuthorization(room, player)
     return nil
   end
-  local allowed = params.cards or {}
   local function restrictedContains(card)
     if card == nil then return false end
     local ids = Card:getIdList(card)
@@ -1215,6 +1255,7 @@ end
 function M.addViewAsEffect(skill, definition, prompt)
   defOf(definition).entry_skill = skill.name
   skill:addEffect("viewas", {
+    card_num = 1,
     pattern = ".",
     prompt = prompt,
     handly_pile = true,

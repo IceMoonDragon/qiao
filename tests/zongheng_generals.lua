@@ -1,6 +1,7 @@
 local rooms = __dofile("../../../tests/support/hegemony.lua")
 local fixture = __dofile("../../../tests/support/skill_test.lua")
 local Z = require "packages.qiao.pkg.qiao_zongheng.manoeuvre"
+local W = require "packages.qiao.pkg.qiao_bingqing.fa_sunce"
 local data = require "packages.qiao.pkg.qiao_zongheng.data"
 local function id(code) return "qiao__skill_" .. code end
 local function run(fn)
@@ -47,7 +48,9 @@ Testqiao_zongheng_generals = {
 }
 local T = Testqiao_zongheng_generals
 
-function T:testCompletePack()
+Testqiao_zongheng_generals_metadata = {}
+
+function Testqiao_zongheng_generals_metadata:testCompletePack()
   local originals, variants = 0, 0
   local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
   lu.assertEquals(#Fk.packages.qiao_zongheng.generals, 12)
@@ -135,6 +138,7 @@ function T:testBoyanHandBanAndVariant()
     local base = id("wu089_2")
     pick(room, base, to, function() activate(room, p, base, to) end)
     lu.assertEquals(to:getHandcardNum(), to.maxHp)
+    lu.assertEquals(to:getMark(Z.handBanSource), base)
     local c = Fk:getCardById(to:getCardIds("h")[1])
     lu.assertTrue(to:prohibitUse(c))
     lu.assertTrue(to:prohibitResponse(c))
@@ -143,7 +147,14 @@ function T:testBoyanHandBanAndVariant()
     activate(room, to, base .. "_zongheng", third)
     lu.assertEquals(third:getHandcardNum(), before)
     lu.assertEquals(third:getMark(Z.handBan), 1)
+    lu.assertEquals(third:getMark(Z.handBanSource), base .. "_zongheng")
     lu.assertFalse(third:hasSkill(base .. "_zongheng"))
+    room:handleAddLoseSkills(p, base .. "_zongheng")
+    activate(room, p, base .. "_zongheng", to)
+    lu.assertEquals(p:usedSkillTimes(base .. "_zongheng", Player.HistoryPhase), 1)
+    lu.assertEquals(to:getMark(Z.handBanSource), base)
+    turn(p)
+    lu.assertEquals({ to:getMark(Z.handBan), to:getMark(Z.handBanSource) }, { 0, 0 })
   end)
 end
 
@@ -158,8 +169,12 @@ function T:testWeimengUsesActualTakeAndDifferentCaps()
       local returned
       fixture.withSkillRequests(room, name, {
         askToChooseCards = function(_, chooser, params)
+          local fields = params.prompt:split(":")
+          lu.assertEquals(fields[4], name)
           if params.target == to then
             lu.assertEquals(params.max, expectedCap)
+            lu.assertEquals(tonumber(fields[5]), expectedCap)
+            lu.assertStrContains(Fk:translate(fields[1]), "交给其等量的牌")
             local cards = to:getCardIds("h")
             return { table.unpack(cards, 1, take) }
           end
@@ -199,6 +214,19 @@ function T:testSankuMaxHpZero()
     lu.assertEquals({ p.hp, p.maxHp }, { 1, 1 })
     room:loseHp(p, 1)
     lu.assertTrue(p.dead)
+  end)
+end
+
+function T:testJizhanIgnoresDeadTargetsWhenComparingRange()
+  run(function(room, p, a, b, c)
+    for i = 5, #room.players do room:setPlayerMark(room.players[i], MarkEnum.PlayerRemoved .. "-turn", 1) end
+    general(room, p, "jin045")
+    c.dead = true
+    room:setPlayerProperty(c, "dead", true)
+    local weapon = card(room, p, "qiao__qinggang_sword") -- 攻击范围2
+    local view = Fk.skills[id("jin045_1")]
+    view.interaction.data = "qiao__archery_attack"
+    lu.assertNotNil(view:viewAs(p, { weapon.id }), "死亡角色不应计入万箭齐发的合法目标数")
   end)
 end
 
@@ -324,24 +352,32 @@ function T:testHonghuanMingzheAndDunmu()
   end)
 end
 
-function T:testYusuiLosesHpThenDiscardsEquipment()
+local function yusuiDiscardSufficiency(enough)
   run(function(room, p, source)
     general(room, p, "wu089")
-    -- 【杀】移入处理区后，判定弃置范围时只剩下这张装备。
-    room:throwCard(source:getCardIds("h"), "test", source, source)
+    source:throwAllCards("he")
     local equipped = card(room, source, "qiao__crossbow")
     room:moveCardTo(equipped, Card.PlayerEquip, source, fk.ReasonJustMove)
+    if enough then
+      for _ = 1, source.maxHp - 1 do card(room, source, "qiao__jink") end
+    end
     local slash = card(room, source, "qiao__slash")
     local before = p.hp
     fixture.withSkillRequests(room, id("wu089_1"), {
       askToSkillInvoke = function() return true end,
-      askToChoice = function() return "qiao-yusui-discard" end,
+      askToChoice = function(_, _, params)
+        lu.assertEquals(table.contains(params.choices, "qiao-yusui-discard"), enough)
+        return enough and "qiao-yusui-discard" or "qiao-yusui-hp"
+      end,
     }, function() room:useCard { from = source, tos = { p }, card = slash } end)
     lu.assertEquals(p:usedSkillTimes(id("wu089_1"), Player.HistoryGame), 1)
     lu.assertTrue(p.hp < before)
-    lu.assertEquals(room:getCardArea(equipped.id), Card.DiscardPile)
+    lu.assertEquals(room:getCardArea(equipped.id), enough and Card.DiscardPile or Card.PlayerEquip)
   end)
 end
+
+function T:testYusuiLosesHpThenDiscardsEquipment() yusuiDiscardSufficiency(true) end
+function T:testYusuiDoesNotOfferIncompleteDiscard() yusuiDiscardSufficiency(false) end
 
 function T:testWangguiSharedDamageLimitAndOtherGeneral()
   run(function(room, p, to)
@@ -439,6 +475,37 @@ function T:testJianliangTiedMinimumAndQiaoCosts()
   end)
 end
 
+function T:testQiaoNudeOwnerCannotUseSharedWoodAsCondition()
+  run(function(room, p, lord, enemy)
+    general(room, p, "shu078")
+    general(room, lord, "em_wu010")
+    room:setPlayerProperty(p, "kingdom", "wu")
+    room:setPlayerProperty(lord, "kingdom", "wu")
+    room:setPlayerProperty(enemy, "kingdom", "wei")
+    p:throwAllCards("he")
+    local wood = card(room, lord, "qiao__jink", Card.Heart, 3)
+    lord:addToPile(W.pile, wood.id, true, W.source)
+    local other = card(room, enemy, "qiao__jink", Card.Club, 2)
+    local slash = card(room, enemy, "qiao__slash", Card.Spade, 7)
+    -- “薪”确实是合法代弃候选，只有“本人有牌”这一门槛应阻止发动。
+    local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
+    lu.assertTrue(Discard.discardableCount(p, {
+      include_equip = true, skill_name = id("shu078_1"),
+    }) > 0)
+    fixture.withSkillRequests(room, id("shu078_1"), {
+      askToSkillInvoke = function() error("宗预本人无牌时不应询问气傲") end,
+    }, function()
+      room:useCard { from = enemy, tos = { p }, card = slash }
+    end)
+    -- “若你有牌”只看本人手牌区和装备区；旗上的“薪”不能使条件成立。
+    lu.assertEquals(room:getCardArea(wood.id), Card.PlayerSpecial)
+    lu.assertEquals(#lord:getPile(W.pile), 1)
+    lu.assertTrue(table.contains(enemy:getCardIds("h"), other.id))
+    lu.assertEquals(p:getCardIds("he"), {})
+    lu.assertEquals(p:usedSkillTimes(id("shu078_1"), Player.HistoryGame), 0)
+  end)
+end
+
 function T:testCihuangUsesOwnersHistoryAndBarsOnlyLoser()
   run(function(room, p, opponent, ally)
     general(room, p, "jin042")
@@ -460,6 +527,8 @@ function T:testCihuangUsesOwnersHistoryAndBarsOnlyLoser()
       askToUseVirtualCard = function(_, winner, params)
         lu.assertIs(winner, opponent)
         lu.assertEquals(params.name, { "qiao__slash" })
+        lu.assertStrContains(Fk:translate(params.prompt), "雌黄·纵横")
+        lu.assertStrContains(Fk:translate(params.prompt), "没赢的角色不能响应此牌")
         chosen = Fk:cloneCard("qiao__slash")
         chosen.skillName = base .. "_zongheng"
         return { from = winner, card = chosen, tos = { p }, extraUse = true }
@@ -493,11 +562,13 @@ function T:testShejianRejectsMultipleAndYuyanSelectsUndamagedTarget()
         askToChoosePlayers = function(_, who, params)
           lu.assertEquals(#params.targets, 1)
           lu.assertIs(params.targets[1], opponent)
+          lu.assertStrContains(Fk:translate(params.prompt), "由其选择让你弃置其一张牌，或交给你一张手牌")
           return { opponent }
         end,
-        askToChoice = function(_, who)
+        askToChoice = function(_, who, params)
           asks = asks + 1
           lu.assertIs(who, opponent)
+          lu.assertEquals(params.prompt, "#qiao_yuyan-choice::" .. p.id)
           return "qiao-yuyan-give"
         end,
         askToChooseCards = function(_, who) lu.assertIs(who, opponent) return { gift.id } end,
@@ -548,4 +619,4 @@ function T:testAnyongDeadCountsAsZero()
   end)
 end
 
-return { name = "qiao_zongheng_generals" }
+return { name = "qiao_zongheng_generals" }, { name = "qiao_zongheng_generals_metadata" }

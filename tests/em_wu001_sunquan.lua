@@ -193,7 +193,9 @@ Testqiao_em_wu001_sunquan = {
   end,
 }
 
-function Testqiao_em_wu001_sunquan:testDataAndRegistration()
+Testqiao_em_wu001_sunquan_metadata = {}
+
+function Testqiao_em_wu001_sunquan_metadata:testDataAndRegistration()
   lu.assertEquals(DATA.generals[1].id, LORD)
   lu.assertEquals(DATA.generals[1].name, "孙权")
   lu.assertEquals(DATA.versions[1].normal, NORMAL)
@@ -938,7 +940,8 @@ function Testqiao_em_wu001_sunquan:testGongxinClientAvailabilityWithoutPlayerRoo
     local me, other = clients[2], clients[3]
     lu.assertNil(me.room, "真实 ClientPlayer 不应有 room 字段")
     lu.assertEquals(me.class.name, "ClientPlayer")
-    local handler = clientPlayHandler(me, GONGXIN)
+    local handler = qiaoPlayCardClass():new(me)
+    handler:setup()
     lu.assertTrue(handler:skillButtonValidity(GONGXIN), "合法场景应由真实按钮校验通过")
 
     -- 真实点击技能按钮 → 选目标 → 确认可用。
@@ -946,6 +949,7 @@ function Testqiao_em_wu001_sunquan:testGongxinClientAvailabilityWithoutPlayerRoo
     lu.assertEquals(handler.skill_name, GONGXIN, "点击后应进入技能选择")
     lu.assertTrue(handler:targetValidity(other.id), "其他角色应可被选中")
     lu.assertFalse(handler:targetValidity(me.id), "自己不能被选中")
+    lu.assertEquals(handler.selected_targets, {})
     lu.assertFalse(handler:feasible(), "未选目标时不应可确认")
     handler:selectTarget(other.id, { selected = true })
     lu.assertEquals(#handler.selected_targets, 1, "应实际选中一个目标")
@@ -1293,4 +1297,4 @@ function Testqiao_em_wu001_sunquan:testInvalidJiaheSuspendsRangeAndDamageEffects
   lu.assertTrue(done)
 end
 
-return { name = "qiao_em_wu001_sunquan" }
+return { name = "qiao_em_wu001_sunquan" }, { name = "qiao_em_wu001_sunquan_metadata" }

@@ -40,7 +40,7 @@ skill:addEffect("viewas", {
   end,
   enabled_at_response = function(self, player, responding)
     if responding then return false end
-    local handler = ClientInstance and ClientInstance.current_request_handler
+    local handler = Fk:currentRoom().current_request_handler
     return canDrink(player, makeWine(), handler and handler.extra_data)
   end,
   on_use = function(self, room, effect, wine, params)
@@ -105,7 +105,7 @@ skill:addEffect(fk.AfterDying, {
 Fk:loadTranslationTable {
   [skill.name] = "血海魔王樽",
   ["#qiao__xuehai-invoke"] = "血海魔王樽：请求同势力角色打出黑桃牌，令你视为使用【酒】",
-  ["#qiao__xuehai-ask"] = "血海魔王樽：是否打出黑桃牌协助 %dest 使用【酒】",
+  ["#qiao__xuehai-ask"] = "血海魔王樽：是否打出一张黑桃牌（可选自己装备区的牌）协助 %dest 使用【酒】",
   [":" .. skill.name] = "当你需要合法使用【酒】时，同势力角色可打出黑桃牌协助；"
     .. "首次成功后你视为使用【酒】。你脱离濒死时，将此牌交给伤害来源。",
 }

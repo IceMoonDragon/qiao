@@ -3,6 +3,7 @@
 -- 开局未被选中的武将牌按牌面取值，无需在变更或升变时补记。
 local Ban = require "packages.qiao.pkg.qiao_mode.rules.faction_ban"
 local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
+local Versions = require "packages.qiao.pkg.qiao_mode.rules.general_versions"
 
 local M = {}
 local OPENING_FISH = "qiao_opening_single_fish"
@@ -15,6 +16,12 @@ M.YINGQI_SKILLS = {
 
 --- 应期的半格修正值：☯️+2。
 M.YINGQI_HALF = 2
+
+--- 金契（SHUXXX 夏侯岚锁定技：若配将为女性，☯️+2）。
+M.JINQI_SKILLS = {
+  ["qiao__skill_shuxxx_2"] = true,
+}
+M.JINQI_HALF = 2
 
 local function skillList(general)
   if type(general.getSkillNameList) == "function" then
@@ -33,6 +40,25 @@ function M.has_yingqi(generalName)
     if M.YINGQI_SKILLS[name] then return true end
   end
   return false
+end
+
+---@param generalName string?
+---@return boolean
+function M.has_jinqi(generalName)
+  if type(generalName) ~= "string" or generalName == "" then return false end
+  local general = Fk.generals[generalName]
+  if general == nil then return false end
+  for _, name in ipairs(skillList(general)) do
+    if M.JINQI_SKILLS[name] then return true end
+  end
+  return false
+end
+
+---@param generalName string|table?
+---@return boolean
+function M.is_female(generalName)
+  local general = type(generalName) == "table" and generalName or Fk.generals[generalName]
+  return general ~= nil and general.gender == General.Female
 end
 
 --- 一个位置（主将或副将）的体力贡献，单位半格。
@@ -82,23 +108,31 @@ function M.qualifies(generalName, room)
   return M.is_multi_faction(generalName, room) or M.is_guest(generalName, room)
 end
 
-local function yingqi_for(general, partner, room)
+function M.yingqiBonus(general, partner, room)
   return M.has_yingqi(general) and M.qualifies(partner, room) and M.YINGQI_HALF or 0
 end
 
---- 只计算开局应期修正。
+function M.jinqiBonus(general, partner)
+  return M.has_jinqi(general) and M.is_female(partner) and M.JINQI_HALF or 0
+end
+
+function M.pairFishBonus(general, partner, room)
+  return M.yingqiBonus(general, partner, room) + M.jinqiBonus(general, partner)
+end
+
+--- 只计算开局应期／金契修正。
 ---@param main string?
 ---@param deputy string?
 ---@return integer
 function M.yinyang(main, deputy, room)
-  return yingqi_for(main, deputy, room) + yingqi_for(deputy, main, room)
+  return M.pairFishBonus(main, deputy, room) + M.pairFishBonus(deputy, main, room)
 end
 
 local function opening_fish(main, deputy, room)
   local a = position_half(main, "mainMaxHpAdjustedValue")
   local b = position_half(deputy, "deputyMaxHpAdjustedValue")
   if a == nil or b == nil then return a, b end
-  return a + yingqi_for(main, deputy, room), b + yingqi_for(deputy, main, room)
+  return a + M.pairFishBonus(main, deputy, room), b + M.pairFishBonus(deputy, main, room)
 end
 
 --- 服务端读取本局武将牌的单独阴阳鱼数。无房间数据时可读取印刷值。
@@ -124,10 +158,9 @@ function M.half_hp(main, deputy, room)
   return a and b and a + b
 end
 
-local function doubleHeavyPair(main, deputy, a, b)
-  -- 君董卓与吕布的升变组合按五点体力结算，不预留阴阳鱼。
-  if main == "qiao_heg__em_qun006" and deputy == "qiao_heg__qun002" then return false end
-  return a == 5 and b == 5
+local function doubleHeavyPair(main, a, b)
+  -- 双五鱼开局才预留两枚阴阳鱼。君主版仅在局中升变或继位时入场。
+  return a == 5 and b == 5 and not Versions.is_lord(main)
 end
 
 --- 组合体力上限。双 2.5 贡献组合保留一格给双亮时的两枚阴阳鱼。
@@ -137,7 +170,7 @@ end
 function M.max_hp(main, deputy, room)
   local a, b = pair_fish(main, deputy, room)
   if a == nil or b == nil then return nil end
-  return (a + b) // 2 - (doubleHeavyPair(main, deputy, a, b) and 1 or 0)
+  return (a + b) // 2 - (doubleHeavyPair(main, a, b) and 1 or 0)
 end
 
 --- 双亮待领的阴阳鱼数量，通常为余下的半格，双 2.5 组合为两枚。
@@ -147,7 +180,7 @@ end
 function M.half_left(main, deputy, room)
   local a, b = pair_fish(main, deputy, room)
   if a == nil or b == nil then return 0 end
-  return doubleHeavyPair(main, deputy, a, b) and 2 or (a + b) % 2
+  return doubleHeavyPair(main, a, b) and 2 or (a + b) % 2
 end
 
 --- 实际主将：明置时看牌面，暗置时看选将记录。

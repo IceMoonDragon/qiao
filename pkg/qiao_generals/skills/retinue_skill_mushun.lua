@@ -63,6 +63,8 @@ local function eligibleCards(player, data)
   return ids
 end
 
+skill.qiaoEligibleCards = eligibleCards
+
 --- 安装/复用房间级“下一次弃牌失血”监听器。
 ---@param room Room
 local function ensureDelaySkill(room)
@@ -88,7 +90,9 @@ local function ensureDelaySkill(room)
       on_use = function(self, event, target, player, data)
         local room = player.room
         data.__mushun_punish_done = true
-        for _, p in ipairs(room.players) do
+        local players = table.simpleClone(room.players)
+        room:sortByAction(players)
+        for _, p in ipairs(players) do
           if p:getMark(PUNISH_MARK) > 0
             and not (data.__mushun_suppress and data.__mushun_suppress[p.id])
             and hasQualifyingDiscard(p, data) then

@@ -13,6 +13,39 @@ local pairsForSeats = {
   { "hs__yuanshao", "hs__yanliangwenchou" },
 }
 
+-- The native backend dispatches requests on the online controller's own socket.
+-- FkTest also puts reply queues on other seats, which share no such client.
+local function sendSingleClientRequest(controller, ...)
+  if controller:getId() == ClientInstance.client:getSelf():getId() and controller:getState() == fk.Player_Online then
+    return fk.ServerPlayer.doRequest(controller, ...)
+  end
+end
+
+local function useBlankOpening(logic, kingdoms)
+  local selection = require "packages.qiao.pkg.qiao_mode.rules.selection"
+  local choose = logic.chooseGenerals
+  function logic:chooseGenerals()
+    local room = self.room
+    local originalAsk = selection.ask
+    local originalFreeAssign = room.settings.enableFreeAssign
+    room.settings.enableFreeAssign = true
+    selection.ask = function(askingRoom, players, ...)
+      if askingRoom ~= room then return originalAsk(askingRoom, players, ...) end
+      local answers = {}
+      for seat, player in ipairs(players) do
+        local kingdom = assert(kingdoms[seat], "Missing blank kingdom for seat " .. seat)
+        local prefix = "qiao_test__" .. kingdom
+        answers[player] = { prefix .. "_1", prefix .. "_2" }
+      end
+      return answers
+    end
+    local ok, err = pcall(choose, self)
+    selection.ask = originalAsk
+    room.settings.enableFreeAssign = originalFreeAssign
+    if not ok then error(err, 0) end
+  end
+end
+
 function M.createRoom(options)
   options = options or {}
   local modeName = options.mode or "new_heg_mode"
@@ -20,9 +53,16 @@ function M.createRoom(options)
   local mode = assert(Fk.game_modes[modeName], "Install hegemony first")
   local originalLogic = mode.logic
   local logic = originalLogic():subclass("QiaoHegTestLogic")
+  if options.blankKingdoms then useBlankOpening(logic, options.blankKingdoms) end
   function logic:action()
     self:trigger(fk.GamePrepared)
     GameEvent.DrawInitial:create(DrawInitialData:new({ who = self.room.players })):exec()
+    if options.blankKingdoms then
+      for _, player in ipairs(self.room.players) do
+        player:revealGeneral(false, true)
+        player:revealGeneral(true, true)
+      end
+    end
     self.room:setTag("qiao_test_ready", true)
     while true do
       local fn = coroutine.yield("__handleRequest")
@@ -36,6 +76,9 @@ function M.createRoom(options)
   function backend:getSessionData() return self._session_data or "{}" end
   function backend:setSessionData(data) self._session_data = data end
   backend:getOwner()._fake_router = ClientInstance.client
+  for _, controller in fk.qlist(backend:getPlayers()) do
+    if controller.doRequest == fk.ServerPlayer.doRequest then controller.doRequest = sendSingleClientRequest end
+  end
   backend._settings = cbor.encode {
     gameMode = modeName, generalNum = 5, generalTimeout = 1, luckTime = 0,
     disabledPack = {}, disabledGenerals = {}, enableFreeAssign = false,
@@ -79,6 +122,31 @@ end
 
 function M.initRoom() return M.createRoom() end
 function M.initQiaoRoom() return M.createRoom { mode = "qiao_heg_mode", realSelection = true } end
+
+-- Tests reading the live client handler must assign the acting general to its seat.
+function M.initQiaoRoomWithClientFirst()
+  return M.createRoom { mode = "qiao_heg_mode", realSelection = true, configure = function(room)
+    local shuffle = room.shuffleTable
+    function room:shuffleTable(list)
+      shuffle(self, list)
+      if list == self.players then
+        local client = self:getPlayerById(ClientInstance.client:getSelf():getId())
+        local seat = table.indexOf(list, client)
+        list[1], list[seat] = client, list[1]
+      end
+    end
+  end }
+end
+
+--- Start a real HanJin room with known blank pairs when the test starts after selection.
+--- Supply one kingdom for each seat. Keep every faction available so the normal
+--- opening can resolve the substituted replies without changing their factions.
+function M.initBlankQiaoRoom(kingdoms)
+  return M.createRoom {
+    mode = "qiao_heg_mode", realSelection = true, blankKingdoms = kingdoms,
+    settings = { qiao_faction_ban_enabled = false },
+  }
+end
 
 --- 按正常 PlayCard 回包使用实体牌。用于区分空闲出牌与效果直接用牌。
 function M.playCard(room, player, card, targets)

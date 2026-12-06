@@ -166,17 +166,7 @@ local function replyVirtualSlash(target)
 end
 
 local function chooseRendeSlash(current, player, victim, params)
-  local reply
-  client_room.run(current, function(clients)
-    local players = {}
-    for _, client in ipairs(clients) do players[client.id] = client end
-    for _, server in ipairs(current.players) do
-      players[server.id].next = players[server.next.id]
-    end
-    local handler = ClientInstance.request_handlers.AskForUseActiveSkill:new(players[player.id], {
-      params.skill_name, params.prompt or "", params.cancelable, params.extra_data,
-    })
-    handler:setup()
+  local reply = client_room.confirmSelection(current, player, params, {}, { victim }, function(handler)
     lu.assertEquals(handler.class.name, "QiaoActiveSkill")
     lu.assertIsTrue(handler.extra_data.bypass_times)
     lu.assertEquals(handler.player:usedCardTimes("slash", Player.HistoryPhase), 1)
@@ -202,25 +192,12 @@ local function chooseRendeSlash(current, player, victim, params)
     lu.assertEquals(card.trueName, "slash")
     lu.assertEquals(card.skillName, RENDE)
 
-    -- 真实目标点击与确认按钮；目标可用性同样来自请求 extra_data。
+    -- confirmSelection 随后点击该目标并确认，回包交给原请求。
     lu.assertIsTrue(handler:targetValidity(victim.id))
-    handler:update("Photo", victim.id, "click", { selected = true })
-    lu.assertIsTrue(handler:feasible())
-    lu.assertIsTrue(handler.scene:getAllItems("Button")["OK"].enabled)
-
-    local ui = ClientInstance.client._ui
-    local savedCB = ui.cb
-    ui.cb = function(command, data)
-      if command == "ReplyToServer" then reply = data end
-    end
-    local ok, err = pcall(handler.doOKButton, handler)
-    ui.cb = savedCB
-    assert(ok, err)
-    lu.assertNotNil(reply)
-    lu.assertEquals(reply.interaction_data, "qiao__slash")
-    lu.assertEquals(reply.targets, { victim.id })
-    lu.assertEquals(reply.card.skill, "virtual_viewas")
   end)
+  lu.assertEquals(reply.interaction_data, "qiao__slash")
+  lu.assertEquals(reply.targets, { victim.id })
+  lu.assertEquals(reply.card.skill, "virtual_viewas")
   return reply
 end
 
@@ -496,6 +473,7 @@ function Testqiao_shu_conversion:testLongdanFourConversionsAndRealJinkResponse()
   local jink = give(p1, "qiao__jink", Card.Heart, 2)
   local peach = give(p1, "qiao__peach", Card.Club, 3)
   local analeptic = give(p1, "qiao__analeptic", Card.Diamond, 4)
+  local otherSlash = give(p1, "qiao__slash", Card.Club, 5)
   local skill = Fk.skills[LONGDAN]
 
   local function converted(material, expected)
@@ -523,6 +501,8 @@ function Testqiao_shu_conversion:testLongdanFourConversionsAndRealJinkResponse()
     local client = board.client_klass:new(ClientInstance.client)
     local handler = client.request_handlers.AskForUseCard:new(clients[1], { nil, "jink", "", true, {} })
     local previous, notify = Fk.currentResponsePattern, ClientInstance.notifyUI
+    local previousHandler = ClientInstance.current_request_handler
+    ClientInstance.current_request_handler = handler
     Fk.currentResponsePattern = "jink"
     ClientInstance.notifyUI = function(_, command, data)
       if command == "ReplyToServer" then reply = data end
@@ -531,20 +511,26 @@ function Testqiao_shu_conversion:testLongdanFourConversionsAndRealJinkResponse()
       handler:setup()
       lu.assertTrue(handler:skillButtonValidity(LONGDAN))
       handler:selectSkill(LONGDAN, { selected = true })
-      lu.assertTrue(handler:cardValidity(slash))
+      lu.assertEquals(handler.pendings, {})
+      lu.assertFalse(handler:feasible())
       handler:update("CardItem", slash, "click", { selected = true })
+      lu.assertTrue(handler:cardValidity(otherSlash))
+      handler:update("CardItem", otherSlash, "click", { selected = true })
+      lu.assertEquals(handler.pendings, { otherSlash })
       lu.assertTrue(handler:feasible())
       handler:update("Button", "OK", "click", {})
       handler:_finish()
     end)
     Fk.currentResponsePattern, ClientInstance.notifyUI = previous, notify
+    ClientInstance.current_request_handler = previousHandler
     if not ok then error(err, 0) end
   end)
   lu.assertNotNil(reply)
   FkTest.setNextReplies(p1, { reply })
   use(p2, Fk:cloneCard("qiao__slash"), { p1 })
   lu.assertEquals(p1.hp, p1.maxHp)
-  lu.assertFalse(table.contains(p1:getCardIds("h"), slash))
+  lu.assertTrue(table.contains(p1:getCardIds("h"), slash))
+  lu.assertFalse(table.contains(p1:getCardIds("h"), otherSlash))
 end
 
 function Testqiao_shu_conversion:testScopedConversionPatternsMatchNamedCardRequests()
@@ -879,7 +865,7 @@ function Testqiao_shu_conversion:testXiangleDiscardBasicKeepsSlashEffective()
       lu.assertIs(player, p1)
       return "#qiao__skill_shu013_1-discard"
     end,
-    askToCards = function(self, player, params)
+    askToDiscard = function(self, player, params)
       lu.assertIs(player, p1)
       return { basic }
     end,

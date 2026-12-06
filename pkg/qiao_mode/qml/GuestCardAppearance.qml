@@ -8,7 +8,9 @@ Item {
   property bool inRoom: false
   anchors.fill: parent
   readonly property var model: card.dataModel
-  readonly property var visibleFactions: model?.known ? appearance?.guestFactions ?? [] : []
+  readonly property var displayFactions: model?.known ? (appearance?.factions ?? []) : []
+  readonly property bool neutralHealth: inRoom && !!appearance && !!model?.known
+    && !!model.name && model.name !== "anjiang" && displayFactions.length === 0
   readonly property var picture: model?.known ? appearance?.picture : undefined
 
   Binding {
@@ -19,24 +21,26 @@ Item {
   Binding {
     target: root.model
     property: "kingdom"
-    when: root.visibleFactions.length > 0
-    value: root.visibleFactions[0] ?? ""
+    when: !!root.model?.known && !!root.appearance
+    // 原生牌面按 kingdom 取阴阳鱼贴图。全禁时借用群的灰色资源，势力字单独隐藏。
+    value: root.displayFactions[0] ?? (root.neutralHealth ? "qun" : "")
   }
   Binding {
     target: root.model
     property: "subkingdom"
-    when: root.visibleFactions.length > 0
-    value: root.visibleFactions[1] ?? ""
+    when: !!root.model?.known && !!root.appearance
+    value: root.displayFactions[1] ?? ""
   }
   GuestFactionBadges {
     card: root.card
     standalone: root.inRoom && !root.model?.detailed
-    factions: root.model?.known ? root.appearance?.factions ?? [] : []
+    factions: root.displayFactions
+    hideStockFactions: root.neutralHealth
     visible: !!root.model?.known && (root.model.detailed || standalone)
   }
   Loader {
     anchors.fill: parent
-    active: root.inRoom && root.visibleFactions.length > 0
-    sourceComponent: GuestFactionBorder { factions: root.visibleFactions }
+    active: root.displayFactions.length > 0
+    sourceComponent: GuestFactionBorder { factions: root.displayFactions }
   }
 }

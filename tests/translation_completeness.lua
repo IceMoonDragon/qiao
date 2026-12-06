@@ -19,6 +19,19 @@ function Testqiao_translation_completeness:testSkillReferenceCatalog()
   local banner = byId.qiao__skill_em_wu001_flag
   lu.assertEquals(banner.description, Fk:getDescription(banner.id))
   lu.assertEquals(banner.page, "banner")
+  local faFlags = require "packages.qiao.pkg.qiao_bingqing.data.fa_flags"
+  for id, title in pairs(faFlags) do
+    if id:sub(1, 1) ~= ":" then
+      lu.assertEquals(byId[id].page, "banner")
+      lu.assertEquals(byId[id].description, faFlags[":" .. id])
+      lu.assertStrContains(skills["君主大旗"].description, title)
+      lu.assertEquals(Fk:translate("@!!" .. id), title)
+      local tooltip = Fk:translate(":@!!" .. id)
+      lu.assertStrContains(tooltip, "<br/>")
+      local plain = tooltip:gsub("<br/>", "\n"):gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&")
+      lu.assertEquals(plain, faFlags[":" .. id])
+    end
+  end
   lu.assertNil(byId.qiao__wu_turn_effects_second_source, "没有正式说明的内部后续效果不能进入详情索引")
   lu.assertNil(skills["诏书"].page)
   lu.assertStrContains(skills["烽火"].description, "缘江烽火图")
@@ -41,7 +54,15 @@ function Testqiao_translation_completeness:testSkillReferenceCatalog()
   local liuBei = table.find(catalog.generals, function(entry) return entry.id == "qiao_heg__shu001" end)
   local jiangWei = table.find(catalog.generals, function(entry) return entry.id == "qiao_heg__shu012" end)
   lu.assertEquals(liuBei.lord, "qiao_heg__em_shu001")
-  lu.assertStrContains(jiangWei.commander, "八阵兵")
+  lu.assertEquals(jiangWei.commander.retinues, { "qiao_heg__retinue_bazhenbing" })
+  for _, general in ipairs(catalog.generals) do
+    if general.commander and general.id:startsWith("qiao_heg__") then
+      lu.assertNotNil(catalog.cards[general.commander.card], general.id)
+      for _, retinue in ipairs(general.commander.retinues) do
+        lu.assertEquals(pages[Fk:translate(retinue)], "retinue", retinue)
+      end
+    end
+  end
 end
 
 function Testqiao_translation_completeness:testZhenshiOverviewOrderUsesCategoryPackKingdomAndNumber()
@@ -206,14 +227,18 @@ function Testqiao_translation_completeness:testDelayedEffectsHaveTheirSourceName
   for key, expected in pairs {
     ["#qiao_jin017_cruise"] = "遄征",
     qiao__han019_1_rule = "烈医",
+    qiao__jin_adaptation_rule = "前驱",
     qiao__skill_em_wu001_rule = "缘江烽火图",
     qiao__wei023_hengjiang_rule = "横江",
     qiao__wu020_pojun_rule = "破军",
+    qiao__jin_deck_rule = "权变",
     qiao__wu_turn_effects = "好施",
   } do
     lu.assertEquals(Fk:translate(key, "zh_CN"), expected, key)
-    for _, effect in ipairs(Fk.skill_skels[key].effect_names) do
-      lu.assertEquals(Fk:translate(effect, "zh_CN"), expected, effect)
+    local skeleton = Fk.skill_skels[key]
+    for index, effect in ipairs(skeleton.effect_names) do
+      local isTianyi = key == "qiao__wu_turn_effects" and skeleton.effects[index]:isInstanceOf(ProhibitSkill)
+      lu.assertEquals(Fk:translate(effect, "zh_CN"), isTianyi and "天义" or expected, effect)
     end
   end
 end

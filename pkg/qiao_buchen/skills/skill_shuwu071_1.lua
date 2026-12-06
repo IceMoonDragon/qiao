@@ -1,9 +1,9 @@
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local skill = fk.CreateSkill { name = "qiao__skill_shuwu071_1" }
 skill.qiaoImplemented = true
 local function available(holder, owner)
-  return table.filter(owner:getCardIds("he"), function(id)
-    return owner ~= holder or not holder:prohibitDiscard(id)
-  end)
+  if owner == holder then return Discard.discardableCards(holder, {include_equip = true, skill_name = skill.name}) end
+  return owner:getCardIds("he")
 end
 local effect = {
   anim_type = "offensive",
@@ -21,9 +21,15 @@ local effect = {
     for _, owner in ipairs({ data.from, data.to }) do
       if player.dead or owner.dead or #available(player, owner) == 0 then return end
       if owner == player then
-        if #room:askToDiscard(player, { min_num = 1, max_num = 1, include_equip = true, cancelable = false, skill_name = skill.name }) == 0 then return end
+        if #room:askToDiscard(player, {
+          min_num = 1, max_num = 1, include_equip = true, cancelable = false, skill_name = skill.name,
+          prompt = "#qiao_fengshi-self",
+        }) == 0 then return end
       else
-        room:throwCard(room:askToChooseCard(player, { target = owner, flag = "he", skill_name = skill.name }), skill.name, owner, player)
+        room:throwCard(room:askToChooseCard(player, {
+          target = owner, flag = "he", skill_name = skill.name,
+          prompt = "#qiao_fengshi-other::" .. owner.id .. ":" .. skill.name,
+        }), skill.name, owner, player)
       end
     end
     data.use.additionalDamage = (data.use.additionalDamage or 0) + 1

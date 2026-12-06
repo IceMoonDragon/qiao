@@ -2,6 +2,7 @@
 --
 -- 主将技（☯️-1）。每名角色整局限一次：一名角色明置后已无暗置武将牌时，
 -- 卢植可以令其摸两张或弃两张。包含卢植自己；已用对象按技能来源记录在卢植身上。
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local Selection = require "packages.qiao.pkg.qiao_mode.rules.trigger_selection"
 
 local skill = fk.CreateSkill {
@@ -13,6 +14,8 @@ skill.qiaoImplemented = true
 local USED = "qiao__skill_han015_2-used"
 local DRAW = "qiao__skill_han015_2-draw"
 local DISCARD = "qiao__skill_han015_2-discard"
+local payment = {min_num = 2, max_num = 2, include_equip = true, discard_mode = "cost",
+  skill_name = skill.name, prompt = "#qiao__skill_han015_2-discard", cancelable = false}
 
 ---@param target ServerPlayer
 ---@return boolean
@@ -31,7 +34,7 @@ skill:addEffect(fk.GeneralRevealed, {
   on_cost = function(self, event, target, player, data)
     local room = player.room
     local choices = { DRAW }
-    if table.find(target:getCardIds("he"), function(id) return not target:prohibitDiscard(id) end) then
+    if Discard.check(target, payment).executable then
       table.insert(choices, DISCARD)
     end
     local choice = Selection.askOption(room, player, {
@@ -40,7 +43,7 @@ skill:addEffect(fk.GeneralRevealed, {
       skill_name = skill.name,
       prompt = "#qiao__skill_han015_2-choice::" .. target.id,
     })
-    if choice ~= DRAW and choice ~= DISCARD then return false end
+    if not table.contains(choices, choice) then return false end
     event:setCostData(self, { choice = choice })
     return true
   end,
@@ -48,18 +51,12 @@ skill:addEffect(fk.GeneralRevealed, {
     local room = player.room
     local choice = (event:getCostData(self) or {}).choice
     if target == nil or target.dead or target:isRemoved() then return end
+    if choice == DISCARD and not Discard.check(target, payment).executable then return end
     room:addTableMarkIfNeed(player, USED, target.id)
     if choice == DRAW then
       target:drawCards(2, skill.name)
-    elseif #target:getCardIds("he") > 0 then
-      room:askToDiscard(target, {
-        min_num = 2,
-        max_num = 2,
-        include_equip = true,
-        skill_name = skill.name,
-        prompt = "#qiao__skill_han015_2-discard",
-        cancelable = false,
-      })
+    else
+      room:askToDiscard(target, table.simpleClone(payment))
     end
   end,
 })

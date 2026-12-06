@@ -14,27 +14,20 @@ local function create(options)
   }
   local settings = { qiao_wild_count = 4 }
   for key, value in pairs(options.settings or {}) do settings[key] = value end
+  -- 只允许这三张测试原版参与野心家抽取，确保它们的效忠版确实因开局
+  -- 版本选择而禁发。按房间设置禁原版也涵盖本体先留到其他同名版本的情况。
+  local keep = {
+    [G.wild_simple.name] = true,
+    [G.wild_dual.name] = true,
+    [G.wild_blocked.name] = true,
+  }
+  settings.disabledGenerals = table.simpleClone(settings.disabledGenerals or {})
+  for name, general in pairs(Fk.generals) do
+    if general.kingdom == "wild" and not keep[name] then table.insertIfNeed(settings.disabledGenerals, name) end
+  end
   return support.createRoom {
     mode = "qiao_heg_mode", realSelection = true, backend = backend,
     settings = settings,
-    -- Keep the opening wild pool deterministic so the ascension wild originals
-    -- are kept and their loyalty versions are derived-excluded from dealing;
-    -- the in-game allegiance ascent must still offer them.
-    configure = function(room)
-      local original = room.makeGeneralPile
-      local keep = {
-        [G.wild_simple.name] = true,
-        [G.wild_dual.name] = true,
-        [G.wild_blocked.name] = true,
-      }
-      function room:makeGeneralPile()
-        original(self)
-        self.general_pile = table.filter(self.general_pile, function(name)
-          local general = Fk.generals[name]
-          return general == nil or general.kingdom ~= "wild" or keep[name]
-        end)
-      end
-    end,
   }
 end
 
@@ -76,7 +69,7 @@ end
 local function prepare(p)
   FkTest.runInRoom(function()
     room():setCurrent(p)
-    room().logic:trigger(fk.EventPhaseStart, p, { phase = Player.Start })
+    room().logic:trigger(fk.TurnStart, p, {})
   end)
 end
 
@@ -106,6 +99,19 @@ function Testqiao_wild_allegiance:testFirstTurnConditionAndHpRevealSync()
   lu.assertEquals(p:getMark("HalfMaxHpLeft"), 1, "效忠也应重判新组合的阴阳鱼")
   FkTest.runInRoom(function() p:revealGeneral(true) end)
   lu.assertEquals(p:getMark("@!!yinyangfish"), 1)
+end
+
+function Testqiao_wild_allegiance:testPreparationPhaseDoesNotAskLoyalty()
+  local p = player(1)
+  FkTest.runInRoom(function() makeWild(p, G.wild_simple.name, G.wei_deputy.name, "wei") end)
+  FkTest.setNextReplies(p, { { A.WILD_ASCEND .. "::wei::" .. G.loyalty_simple.name } })
+  FkTest.runInRoom(function()
+    room():setCurrent(p)
+    room().logic:trigger(fk.EventPhaseStart, p, { phase = Player.Start })
+  end)
+  FkTest.cleanNextReplies(p)
+  lu.assertEquals(p.general, "anjiang", "准备阶段不再单独询问效忠")
+  lu.assertEquals(p.kingdom, "unknown")
 end
 
 function Testqiao_wild_allegiance:testOtherUnknownCondition()
@@ -165,6 +171,25 @@ function Testqiao_wild_allegiance:testPopulationCheckAppliesEvenWithLord()
   lu.assertEquals(p.general, "anjiang")
 end
 
+function Testqiao_wild_allegiance:testCurrentKingdomCannotBeChangedByLoyalty()
+  local p = player(1)
+  FkTest.runInRoom(function()
+    makeWild(p, G.wild_dual.name, G.jin_shu_deputy.name, "wei")
+    lu.assertEquals(A.wild_candidates(room(), p)[1].kingdom, "jin")
+    room():setPlayerProperty(p, "kingdom", "wild")
+    lu.assertEquals(#A.wild_candidates(room(), p), 0)
+    lu.assertFalse(A.ascend(room(), p, G.loyalty_dual.name, "jin", { kind = "loyalty" }))
+    room():setPlayerProperty(p, "kingdom", "wei")
+  end)
+  lu.assertEquals(#A.wild_candidates(room(), p), 0,
+    "当前已确定魏势力时不能选择晋势力效忠")
+  local ok
+  FkTest.runInRoom(function()
+    ok = A.ascend(room(), p, G.loyalty_dual.name, "jin", { kind = "loyalty" })
+  end)
+  lu.assertFalse(ok, "直接提交也不能通过效忠改变当前势力")
+end
+
 function Testqiao_wild_allegiance:testMultiKingdomOnlyLegalKingdomIsOffered()
   local p = player(1)
   FkTest.runInRoom(function()
@@ -195,6 +220,39 @@ function Testqiao_wild_allegiance:testOnlyOneLoyaltyAscensionPerPlayer()
   lu.assertEquals(p.maxHp, maxHp)
   lu.assertEquals(p.hp, hp)
   lu.assertEquals(p:getMark(A.WILD_ASCENDED_MARK), 1)
+end
+
+local function robotRevealChoice(p)
+  p.serverplayer:setState(fk.Player_Robot)
+  local chosen
+  local original = p.ai.handleAskForOptions
+  p.ai.handleAskForOptions = function(self, data)
+    local reply = original(self, data)
+    if data[6] == "#HegRevealGenerals" then chosen = reply end
+    return reply
+  end
+  prepare(p)
+  p.ai.handleAskForOptions = original
+  return chosen
+end
+
+function Testqiao_wild_allegiance:testRobotChoosesSupportedLoyaltyDuringReveal()
+  local p = player(1)
+  FkTest.runInRoom(function()
+    makeWild(p, G.wild_simple.name, G.wei_deputy.name, "wei")
+    revealed(player(2), "qiao_test__wei_1", "qiao_test__wei_2", "wei")
+  end)
+  lu.assertEquals(robotRevealChoice(p), { A.WILD_ASCEND .. "::wei::" .. G.loyalty_simple.name })
+  lu.assertEquals(p.general, G.loyalty_simple.name)
+  lu.assertEquals(p:getMark(A.WILD_ASCENDED_MARK), 1)
+end
+
+function Testqiao_wild_allegiance:testRobotDeclinesLoyaltyWithoutPotentialAllies()
+  local p = player(1)
+  FkTest.runInRoom(function() makeWild(p, G.wild_simple.name, G.wei_deputy.name, "wei") end)
+  lu.assertEquals(robotRevealChoice(p), { "Cancel" })
+  lu.assertEquals(p.general, "anjiang")
+  lu.assertEquals(p:getMark(A.WILD_ASCENDED_MARK), 0)
 end
 
 function Testqiao_wild_allegiance:testRejectKeepsOriginalAndHiddenInfo()

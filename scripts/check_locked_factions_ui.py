@@ -3,7 +3,9 @@
 Run with PySide6 available and the development runtime's freekill-core checkout
 present. The fixture loads unpatched stock QML. Services and the Lua bridge are
 stubbed, with the real Lua feasibility rules covered by tests/locked_factions.lua.
+Use --development to check recovery from an unavailable saved mode.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,8 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+from prepare_runtime import prepare_layout
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / '.dev/runtime/FreeKill-release/packages/freekill-core'
@@ -31,6 +35,9 @@ singletons = {
     'Config': '''
   property int preferedPlayerNum: 8
   property int preferredTimeout: 30
+  readonly property int qiaoOperationTimeout: preferredTimeout
+  property bool qiaoConsoleStart: false
+  property int qiaoConsoleTimeout: -1
   property int roomTimeout: 29
   property string preferedMode: "qiao_free_mode"
   property string headerName: ""
@@ -65,6 +72,11 @@ singletons = {
   function getUIDataOfSettings(mode, cfg, board) {
     return fn("GetUIDataOfSettings")(mode, cfg, board);
   }
+  property int invalidModeQueries: 0
+  function hasMode(mode) {
+    return ["qiao_heg_mode", "qiao_free_mode", "qiao_locked_landlord",
+      "qiao_locked_2v2", "qiao_locked_human_vs_ai"].includes(mode);
+  }
   function fixedCapacity(mode) {
     return ({ qiao_locked_landlord: 3, qiao_locked_2v2: 4 })[mode] ?? 0;
   }
@@ -75,6 +87,10 @@ singletons = {
         "qiao_locked_human_vs_ai"].map(name => ({ name })) },
     ];
     if (code === "GetUIDataOfSettings") return (mode, cfg, board) => {
+      if (!hasMode(mode)) {
+        invalidModeQueries++;
+        throw Error("Settings queried for unavailable mode " + mode);
+      }
       const group = { _qml: { name: "PreferenceGroup" }, _needcopy: true, _children: [] };
       const properties = { _qml: { ext: "GameProperties" }, _needcopy: true, _children: [] };
       const locked = mode.startsWith("qiao_locked_");
@@ -101,14 +117,21 @@ singletons = {
       ];
       if (!locked) {
         const key = "qiao_lord_ascension_policy";
-        const policies = ["qiao_lord_ascension_enabled", "qiao_lord_ascension_disabled", "qiao_lord_ascension_by_bans"];
+        const policies = ["qiao_lord_ascension_enabled", "qiao_lord_ascension_first_only",
+          "qiao_lord_ascension_disabled", "qiao_lord_ascension_by_bans"];
         const free = mode === "qiao_free_mode";
-        const value = cfg._mode[key] ?? (free ? policies[2] : true);
+        const value = cfg._mode[key] ?? (free ? policies[3] : true);
         const row = { _qml: free ? { ext: "ModeChoiceRow" } : { name: "SwitchRow" }, _settingsKey: key,
           _children: [], title: "qiao_lord_ascension", value };
         if (free) row.model = policies;
-        else row.subTitle = "help: " + policies[value ? 0 : 1];
+        else row.subTitle = "help: " + policies[value ? 0 : 2];
         group._children.push(row);
+        if (free) {
+          const key = "qiao_late_seat_compensation";
+          const model = ["qiao_late_seat_none", "qiao_late_seat_luck_card", "qiao_late_seat_dianhou"];
+          group._children.push({ _qml: { ext: "ModeChoiceRow" }, _settingsKey: key,
+            _children: [], title: key, model, value: cfg._mode[key] ?? model[0] });
+        }
       }
       const ruleSwitches = [];
       for (const [key, defaultValue, offHelp] of [
@@ -136,18 +159,23 @@ singletons = {
       return rows;
     };
     if (code.includes("minPlayer =")) return mode => {
+      if (!hasMode(mode)) {
+        invalidModeQueries++;
+        throw Error("Capacity queried for unavailable mode " + mode);
+      }
       const capacity = fixedCapacity(mode);
       return capacity ? { playerNums: [capacity], minPlayer: capacity, maxPlayer: capacity } :
         { minPlayer: 2, maxPlayer: mode === "qiao_locked_human_vs_ai" ? 10 : 8 };
     };
     if (code.includes("mode:feasible")) return (mode, cfg) => {
+      if (!hasMode(mode)) return false;
       if (!mode.startsWith("qiao_locked_")) return true;
       const capacity = fixedCapacity(mode);
       const validCount = capacity ? cfg.playerNum === capacity : cfg.playerNum >= 2 && cfg.playerNum <= 10;
       return validCount && !cfg.qiaoLockedBanScheme?.normalPkg?.qiao;
     };
     if (code.includes("getBoardGame")) return () => "lunarltk";
-    if (code.includes(" ~= nil")) return mode => !!mode;
+    if (code.includes(" ~= nil")) return hasMode;
     throw new Error("Unexpected Lua query: " + code);
   }
   function createComponent(spec) {
@@ -244,6 +272,16 @@ ApplicationWindow {
         const confirm = find(createRoom, item => item.text === "OK");
         const sidebar = find(createRoom, item => item.objectName === "nativeSidebar");
         if (phase === 0) {
+          check(Lua.invalidModeQueries === 0, "initialization queried an unavailable mode");
+          check(createRoom.config.gameMode === INITIAL_MODE && Config.preferedMode === INITIAL_MODE,
+            "room configuration should use a registered mode");
+          if (CHECK_RECOVERY) {
+            check(confirm.enabled, "fallback mode should allow room creation");
+            confirm.clicked();
+            check(ClientInstance.lastRequest[0] === "CreateRoom" &&
+              ClientInstance.lastRequest[1][3].gameMode === INITIAL_MODE,
+              "creation should send the fallback mode");
+          }
           Db.saveModeSettings("lunarltk", { enableFreeAssign: true, generalNum: 3, generalTimeout: 10, luckTime: 1 });
           Db.saveModeSettings("lunarltk:qiao_locked_landlord", { generalTimeout: 45 });
           sidebar.currentIndex = 1;
@@ -314,8 +352,23 @@ ApplicationWindow {
           check(choices.displayText === "开启" && ascension.subTitle === "启用君主升变规则",
             "free mode should describe enabling ascension");
           choices.activated(1);
+          check(choices.displayText === "仅开启初代君主" && ascension.subTitle === "每势力仅编号最小的君主可升变",
+            "free mode should describe the first-lord policy");
+          choices.activated(2);
           check(choices.displayText === "禁用" && ascension.subTitle === "禁用君主升变规则",
             "free mode should describe disabling ascension");
+          const compensation = find(createRoom, item => item.title === "后置位补偿");
+          const seatChoices = compensation.suffixLoader.item;
+          check(seatChoices.displayText === "无" && compensation.subTitle === "", "seat compensation defaults to none");
+          seatChoices.activated(1);
+          check(seatChoices.displayText === "手气卡" &&
+            compensation.subTitle === "7 人及以上的对局中，7 号位及之后的玩家各额外获得 1 次手气卡。",
+            "seat compensation should describe the luck-card choice");
+          seatChoices.activated(2);
+          check(seatChoices.displayText === "殿后标记" &&
+            compensation.subTitle === "7 人及以上的对局中，7 号位及之后的玩家各额外获得 1 枚殿后标记。" &&
+            Db.getModeSettings("lunarltk:qiao_free_mode").qiao_late_seat_compensation === "qiao_late_seat_dianhou",
+            "seat compensation should describe and save the Dianhou choice");
           const luck = find(createRoom, item => item.title === "Luck Card Times");
           check(luck?.parent === offers.parent.parent && luck.value === 1,
             "free mode should display the effective shared luck setting in game properties");
@@ -411,6 +464,9 @@ class LinkProbe(QObject):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--development', action='store_true')
+    args = parser.parse_args()
     source = (ROOT / 'pkg/qiao_mode/init.lua').read_text(encoding='utf-8')
     ids = dict(re.findall(r'(\w+) = "(qiao_\w+)"', (ROOT / 'pkg/qiao_mode/modes.lua').read_text(encoding='utf-8')))
     translations = dict(re.findall(r'\["([^"]+)"\] = "((?:\\.|[^"\\])*)"', source))
@@ -427,6 +483,11 @@ def main():
             copy_from_stock(folder, f'Fk/Widgets/{name}.qml')
         for name in lobby:
             copy_from_stock(folder, f'Fk/Pages/Lobby/{name}.qml')
+        if args.development:
+            for path, content in prepare_layout(
+                folder, {'Fk/Widgets/SpinRow.qml', *(f'Fk/Pages/Lobby/{name}.qml' for name in lobby)},
+            ).items():
+                path.write_text(content, encoding='utf-8')
         copy_from_stock(folder, 'Fk/Pages/Common/RoomInfoContainer.qml')
         write(folder, 'Fk/Pages/Common/qmldir', 'module Fk.Pages.Common\n'
               'RoomInfoContainer 1.0 RoomInfoContainer.qml\n')
@@ -462,6 +523,8 @@ Item {
         write(folder, 'Fk/qmldir', 'module Fk\n' +
               '\n'.join(f'singleton {name} 1.0 {name}.qml' for name in singletons) + '\n')
         for name, body in singletons.items():
+            if name == 'Config' and args.development:
+                body = body.replace('preferedMode: "qiao_free_mode"', 'preferedMode: "qiao_removed_mode"')
             if name == 'Lua':
                 body = body.replace('TRANSLATIONS', json.dumps(translations, ensure_ascii=False))
                 body = body.replace('INTRO_TEXT', json.dumps(intros, ensure_ascii=False))
@@ -472,7 +535,10 @@ Item {
 
         for name in ('GameProperties.qml', 'ModeIntro.qml', 'ModeChoiceRow.qml'):
             write(folder, name, (ROOT / 'pkg/qiao_mode/qml' / name).read_text(encoding='utf-8'))
-        write(folder, 'Test.qml', window)
+        initial_mode = 'qiao_heg_mode' if args.development else 'qiao_free_mode'
+        scenario = window.replace('INITIAL_MODE', json.dumps(initial_mode))
+        scenario = scenario.replace('CHECK_RECOVERY', json.dumps(args.development))
+        write(folder, 'Test.qml', scenario)
         app = QGuiApplication([])
         engine = QQmlApplicationEngine()
         probe = LinkProbe()

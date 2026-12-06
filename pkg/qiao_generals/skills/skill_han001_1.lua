@@ -1,33 +1,13 @@
 -- HAN001 刘协 · 天命
 --
 -- 规则基线：docs/rules/generals/han001-liuxie.md 第 2 节。
--- 时机是“成为【杀】的目标后”、响应之前；弃牌是发动消耗，先弃后摸。
--- 可弃手牌不足两张时弃尽，零张时不发生弃牌移动但仍可摸两张；装备牌
--- 不能用于补足。所有【杀】类别由 trueName == "slash" 识别。
+-- 成为【杀】的目标后选择是否发动；弃置走公共效果弃，先弃后摸。
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
 local skill = fk.CreateSkill {
   name = "qiao__skill_han001_1",
 }
-
---- 当前可以弃置的手牌。不能弃置的牌不计入 K，也不能用装备补足。
----@param player ServerPlayer
----@return integer[]
-local function discardableHand(player)
-  local ret = {}
-  local status_skills = Fk:currentRoom().status_skills[ProhibitSkill] or Util.DummyTable
-  for _, id in ipairs(player:getCardIds(Player.Hand)) do
-    local card = Fk:getCardById(id)
-    local legal = true
-    for _, status in ipairs(status_skills) do
-      if status:prohibitDiscard(player, card) then
-        legal = false
-        break
-      end
-    end
-    if legal then table.insert(ret, id) end
-  end
-  return ret
-end
+local payment = {skill_name = skill.name, discard_mode = "effect"}
 
 skill:addEffect(fk.TargetConfirmed, {
   anim_type = "defensive",
@@ -37,45 +17,22 @@ skill:addEffect(fk.TargetConfirmed, {
   end,
   on_cost = function(self, event, target, player, data)
     local room = player.room
-    local legal = discardableHand(player)
-    local count = math.min(2, #legal)
-    local chosen
+    local request = table.simpleClone(payment)
+    request.min_num, request.max_num = 2, 2
+    request.cancelable, request.skip = true, true
+    local count = Discard.check(player, request).limits.min
+    local chosen = {}
     if count == 0 then
       if not room:askToSkillInvoke(player, {
         skill_name = skill.name,
         prompt = "#qiao__skill_han001_1-invoke",
       }) then return false end
-      chosen = legal
     else
-      chosen = room:askToDiscard(player, {
-        min_num = count,
-        max_num = count,
-        include_equip = false,
-        skill_name = skill.name,
-        prompt = "#qiao__skill_han001_1-discard:::" .. count,
-        cancelable = true,
-        skip = true,
-      })
+      request.prompt = "#qiao__skill_han001_1-discard:::" .. count
+      chosen = room:askToDiscard(player, request)
       if #chosen == 0 then return false end
-
-      -- Server-side normalization: only still-owned, non-prohibited hand cards
-      -- are moved.  A forged/obsolete reply can neither discard equipment nor
-      -- change the required count.
-      local ids = {}
-      for _, id in ipairs(chosen) do
-        if table.contains(legal, id) and not table.contains(ids, id) then
-          table.insert(ids, id)
-        end
-      end
-      for _, id in ipairs(legal) do
-        if #ids >= count then break end
-        if not table.contains(ids, id) then table.insert(ids, id) end
-      end
-      while #ids > count do table.remove(ids) end
-      chosen = ids
     end
-    -- Fix the exact cards before SkillEffect reveals the source general; on_use
-    -- moves them after reveal/faction determination.
+    -- 明置前确定所选实体，明置后按这份选择执行。
     event:setCostData(self, { cards = chosen })
     return true
   end,
@@ -84,6 +41,7 @@ skill:addEffect(fk.TargetConfirmed, {
     local cost = event:getCostData(self)
     local cards = cost and cost.cards or {}
     if #cards > 0 then
+      if not Discard.canPay(player, cards, payment) then return end
       room:throwCard(cards, skill.name, player, player)
     end
     if player.dead then return end

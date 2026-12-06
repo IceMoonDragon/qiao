@@ -8,7 +8,7 @@
 
 > 轮次技，当你需要使用【杀】或【闪】时，若你有手牌，你可以视为使用之。
 
-〖卫境〗在鲁芝有手牌时可视为使用【杀】或【闪】，发动时不需要消耗手牌；使用【杀】与使用【闪】共享每轮限一次的额度。 接线入口为 `viewas`。 [qiao__skill_weijin069_1](../../../../../pkg/qiao_buchen/skills/skill_weijin069_1.lua)
+〖卫境〗在鲁芝有手牌时可视为使用【杀】或【闪】，发动时不需要消耗手牌；使用【杀】与使用【闪】共享每轮限一次的额度。服务端重建求闪/求杀回复时，请求 pattern 已清除，优先信任交互框回传的杀/闪牌名；仅在 pattern 仍存在时按请求过滤，避免把闪重写成杀导致无事发生。 接线入口为 `viewas`。 [qiao__skill_weijin069_1](../../../../../pkg/qiao_buchen/skills/skill_weijin069_1.lua)
 
 <a id="weijin069-2"></a>
 
@@ -19,6 +19,8 @@
 〖清忠〗在出牌阶段开始时决定是否摸两张牌，到该出牌阶段结束时才比较场上各角色当时的手牌数并选择交换手牌的对象。 接线入口为 `fk.EventPhaseStart`、`fk.EventPhaseEnd`。 [qiao__skill_weijin069_2](../../../../../pkg/qiao_buchen/skills/skill_weijin069_2.lua)
 
 ## 验证
+
+- 机器人原生回归以〖卫境〗零选牌使用【闪】，保留手牌。同轮第二次遇到【杀】时检查次数已消耗。[机器人原生用例](../../../../../tests/robot_ai.lua)
 
 [登记及卡面检查](../../../../../tests/buchen_generals.lua) · [图纸验收场景](../../../../rules/generals/wei-jin069-luzhi.md#验收场景)
 

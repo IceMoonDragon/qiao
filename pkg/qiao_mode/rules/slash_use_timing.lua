@@ -6,6 +6,20 @@ local wrappedViewAs = setmetatable({}, { __mode = "k" })
 local wrappedCardSkills = setmetatable({}, { __mode = "k" })
 local EFFECT_REQUEST = "qiao_slash_effect_request"
 
+-- 用常规【杀】的牌技能计算上限，保留 TargetModSkill 的次数修正。
+-- Card:getSkill 会应用临时选目标用的代理，状态栏与预估无需进入这层。
+function M.regularLimit(player)
+  local slash = Fk:cloneCard("qiao__slash")
+  return slash.skill:getMaxUseTime(player, Player.HistoryPhase, slash)
+end
+
+-- 常规出杀在每个出牌阶段重新计次，〖血路〗结束阶段的弃牌数则查整个回合。
+function M.remainingUses(player, historyScope)
+  local limit = M.regularLimit(player)
+  local used = player:usedCardTimes("slash", historyScope)
+  return math.max(0, limit - used), limit, used
+end
+
 --- 【杀】在效果中的候选查询与执行使用同一份次数参数。
 function M.effectTargetData(extra)
   local data = table.simpleClone(extra or {})
@@ -23,8 +37,12 @@ function M.applyEffectUse(use)
   return use
 end
 
+function M.requestBypassesTimes(extra)
+  return extra and (extra.bypass_times or extra[EFFECT_REQUEST])
+end
+
 local function slashRequestData(extra)
-  if extra and extra[EFFECT_REQUEST] and not extra.bypass_times then
+  if M.requestBypassesTimes(extra) and not extra.bypass_times then
     return M.effectTargetData(extra)
   end
   return extra

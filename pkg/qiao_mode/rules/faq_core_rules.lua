@@ -8,30 +8,57 @@
 local H = require "packages.hegemony.util"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
 local Locked = require "packages.qiao.pkg.qiao_mode.rules.locked_factions"
+local Dianhou = require "packages.qiao.pkg.qiao_mode.rules.dianhou"
 local M = {}
 
 M.MAX_KINGDOM_PLAYERS = 4
 M.MIN_LORD_PLAYERS = 5
-M.BONUS_LUCK_MIN_PLAYERS = 7
-M.BONUS_LUCK_MIN_SEAT = 7
+M.MIN_COMPENSATION_SEAT = 7
 M.MAX_YINYANG_FISH = 5
 M.seatLuckSetting = "qiao_late_seat_compensation"
 M.seatLuckNone = "qiao_late_seat_none"
 M.seatLuckCard = "qiao_late_seat_luck_card"
+M.seatDianhou = "qiao_late_seat_dianhou"
+
+function M.seat_compensation(value)
+  if value == M.seatLuckCard or value == M.seatDianhou then return value end
+  return M.seatLuckNone
+end
+
+function M.grant_seat_dianhou(room)
+  if room:getSettings("gameMode") ~= Modes.free or room:getSettings(M.seatLuckSetting) ~= M.seatDianhou then return end
+  for _, player in ipairs(room.players) do
+    if player.seat >= M.MIN_COMPENSATION_SEAT then Dianhou.grant(room, player) end
+  end
+end
 
 local revealWasUnknownDepth = setmetatable({}, { __mode = "k" })
+
+function M.revealingUnknown(player)
+  local stack = revealWasUnknownDepth[player]
+  return stack ~= nil and stack[#stack] == true
+end
 
 local function isUnknown(kingdom)
   return kingdom == nil or kingdom == "" or kingdom == "unknown"
 end
 
-local function guaranteedKingdom(room, player)
+function M.guaranteed_kingdom(room, player)
   if Locked.isHumanVsAI(room) or (Locked.isLandlord(room) and player.seat >= 2) then
     local kingdom = player:getMark("__heg_kingdom")
     if type(kingdom) == "string" and not isUnknown(kingdom) and kingdom ~= "wild" then
       return kingdom
     end
   end
+end
+
+--- 名额包含已死亡且已确定同势力的角色。
+function M.count_kingdom(room, kingdom, except)
+  local count = 0
+  for _, player in ipairs(room.players) do
+    if player ~= except and player.kingdom == kingdom then count = count + 1 end
+  end
+  return count
 end
 
 function M.max_kingdom_players(room)
@@ -60,13 +87,7 @@ function M.enforce_reveal_overflow(room, player)
   if stack == nil or #stack == 0 or not stack[#stack] then return false end
   local kingdom = player.kingdom
   if isUnknown(kingdom) or kingdom == "wild" then return false end
-  local count = 0
-  for _, other in ipairs(room.players) do
-    if other ~= player and other.kingdom == kingdom then
-      count = count + 1
-    end
-  end
-  if count >= M.max_kingdom_players(room) then
+  if M.count_kingdom(room, kingdom, player) >= M.max_kingdom_players(room) then
     room:setPlayerProperty(player, "kingdom", "wild")
     return true
   end
@@ -77,6 +98,11 @@ local function installYinyangCap()
   local original = H.addHegMark
   H.addHegMark = function(player, markName, number)
     local room = player and player.room
+    if markName == "companion" and (number or 1) > 0 and Modes.inRoom(room) then
+      original(player, markName, number)
+      if player:getMark("@!!companion") > 0 then player.tag.qiao_fa_companion_received = true end
+      return
+    end
     if not Modes.inRoom(room) or markName ~= "yinyangfish" then
       return original(player, markName, number)
     end
@@ -110,7 +136,7 @@ local function installRevealOverflowGuard()
     end
     stack[#stack + 1] = isUnknown(self.kingdom)
     if stack[#stack] and (isDeputy and self.deputyGeneral or self.general) == "anjiang" then
-      local kingdom = guaranteedKingdom(room, self)
+      local kingdom = M.guaranteed_kingdom(room, self)
       if kingdom then
         -- The upstream reveal treats an already determined kingdom as exempt
         -- from its hard-coded half-table limit. Only the reveal publishes it.
@@ -223,7 +249,7 @@ local function installSeatLuckCard()
     data.who = data.who or room.alive_players
     local mode = room:getGameMode()
     local collection = mode.name == Modes.collection or Modes.isLocked(mode.name)
-    local seatLuckEnabled = #room.players >= M.BONUS_LUCK_MIN_PLAYERS
+    local seatLuckEnabled = #room.players >= M.MIN_COMPENSATION_SEAT
       and (collection or room:getSettings(M.seatLuckSetting) == M.seatLuckCard)
     local baseLuck = collection and 0 or math.max(0, room:getSettings("luckTime") or 0)
     local luck_data = {
@@ -242,7 +268,7 @@ local function installSeatLuckCard()
       room.logic:trigger(fk.DrawInitialCards, player, draw_data)
       luck_data[player.id] = draw_data
       local extra = tonumber(draw_data.extra_luck_time) or 0
-      local seatLuck = seatLuckEnabled and player.seat >= M.BONUS_LUCK_MIN_SEAT and 1 or 0
+      local seatLuck = seatLuckEnabled and player.seat >= M.MIN_COMPENSATION_SEAT and 1 or 0
       local totalLuck = baseLuck + seatLuck + math.max(0, extra)
       if player.id < 0 then
         totalLuck = 0
@@ -283,14 +309,62 @@ local function installSeatLuckCard()
   end
 end
 
+--- 先驱只须观看仍在场的其他角色。已移出游戏的角色仍在 alive_players 中。
+local function hasVanguardTarget(room, player)
+  return table.find(room:getPresentPlayers(), function(other)
+    return other ~= player and (other.general == "anjiang" or other.deputyGeneral == "anjiang")
+  end) ~= nil
+end
+
+local function installVanguardTargets()
+  local vanguard = Fk.skills["vanguard_skill&"]
+  local targetNum = vanguard.target_num
+  vanguard.target_num = function(self, player)
+    local room = Fk:currentRoom()
+    if not Modes.inRoom(room) then return targetNum(self, player) end
+    return hasVanguardTarget(room, player) and 1 or 0
+  end
+
+  local wild = Fk.skills["wild_skill&"]
+  local minTargets, maxTargets = wild.min_target_num, wild.max_target_num
+  local function choosingVanguard(skill)
+    local choice = skill.interaction and skill.interaction.data
+    return choice == nil or choice == "wild_vanguard"
+  end
+  wild.min_target_num = function(self, player)
+    local room = Fk:currentRoom()
+    if not Modes.inRoom(room) or Fk.currentResponsePattern then return minTargets end
+    return choosingVanguard(self) and hasVanguardTarget(room, player) and 1 or 0
+  end
+  wild.max_target_num = function(self)
+    if not Modes.inRoom(Fk:currentRoom()) or Fk.currentResponsePattern then return maxTargets end
+    return choosingVanguard(self) and 1 or 0
+  end
+  local refresh = wild.refresh_interaction
+  wild.refresh_interaction = function(self, player, cards, targets, ...)
+    local choices = refresh(self, player, cards, targets, ...)
+    local room = Fk:currentRoom()
+    if Modes.inRoom(room) and not Fk.currentResponsePattern then
+      if #targets > 0 or not hasVanguardTarget(room, player) then
+        table.insertIfNeed(choices, "wild_vanguard")
+      else
+        table.removeOne(choices, "wild_vanguard")
+      end
+    end
+    return choices
+  end
+end
+
 function M.install()
   if M._installed then return end
   M._installed = true
+  require("packages.qiao.pkg.qiao_mode.rules.heg_mark_cards").installCompanion()
   installYinyangCap()
+  installVanguardTargets()
   local compareExpected = H.compareExpectedKingdomWith
   H.compareExpectedKingdomWith = function(from, to, diff, ...)
     if from ~= to and isUnknown(from.kingdom) and not isUnknown(to.kingdom) then
-      local kingdom = guaranteedKingdom(Fk:currentRoom(), from)
+      local kingdom = M.guaranteed_kingdom(Fk:currentRoom(), from)
       if kingdom then return (kingdom == H.getKingdom(to)) ~= (diff == true) end
     end
     return compareExpected(from, to, diff, ...)

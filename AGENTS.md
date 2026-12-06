@@ -19,11 +19,11 @@
 - `qiao_heg_mode` 是独立模式，正式武将和卡牌须独立创建。所有锦囊牌、装备牌一律按[汉晋版](docs/rules/card-deck.md#6-卡牌版本与结算)实现。新月杀同名牌可作为接口和可复用逻辑的参考，效果、边界与客户端描述须符合汉晋规则；汉晋资料缺失或冲突时在审阅中直接向用户确认。上游内容与测试占位内容不得直接填入正式将池或牌堆。
 - 势力禁选、跨局记录、野心家数量及装备/锦囊策略遵循 `docs/rules/faction-ban.md` 的 MUST 约束；实体规则可转换为等价程序流程。
 - 应变实现遵循 `docs/rules/adaptation.md`，使用汉晋应变 API，并区分 `isAdaptationCard` 与 `Triggered` 事件。上游应变参考源码位于 `.dev/reference/gamemode`，版本登记在 `dependencies.lock.json`，仅供核对。
-- 默认运行 `python scripts/test.py`（`tests/all.lua`）。国战技能测试加入默认国战套件，汉晋技能 `addTest` 回调仅在汉晋测试房间运行；`--skills` 使用官方默认房间，仅用于工具或上游测试验证。
-- 测试按 `docs/development/testing.md` 分为核心行为、公共机制回归、风险边界三层。规则场景清单不等于逐项新增测试义务；优先定向验证，稳定后再跑默认全量验收，不以测试数量或完整映射表作为默认交付门槛。
-- 已获提交和推送授权时，每批完成并通过定向验收即提交、推送开发分支或现有 PR 的源分支。最后一批推送后再对该代码版本跑默认全量，并将结果补入 PR。发布分支仍按 `docs/development/bug-workflow.md` 的验收顺序处理。
+- 小修只跑与变更对应的专项，纯文档核对内容与引用。涉及公共结算、引擎或依赖变更、跨模块风险或联测发布时，按[测试范围](docs/development/testing.md#按改动选择测试)在最终版本跑一次全量。
+- 国战技能测试加入默认国战套件。汉晋技能 `addTest` 回调仅在汉晋测试房间运行，`--skills` 使用官方默认房间，仅用于工具或上游测试验证。按[三层测试](docs/development/testing.md#三层测试)选择核心行为、公共机制回归和风险边界，按实际风险补用例。
+- 已获授权时，每批通过对应验收即可提交、推送开发分支或现有 PR 的源分支。推送前全量已通过，且推送的代码、测试、依赖和运行配置与实测一致时，PR 直接引用原结果。发布分支按[Bug 处理工作流](docs/development/bug-workflow.md#4-验收与结案)验收。
 - 并行开发共享 `.dev/runtime` 时，须指定唯一测试执行者；其他批次不同时同步或启动该运行时。使用 `python scripts/test.py` 作为测试入口，具体调度、复用辅助与失败交回见 `docs/development/testing.md`。
-- 内容开发的拆批、关键接口前置审阅和审阅意见闭合遵循 `docs/development/README.md`；每批稳定后及时更新对应实现记录，不等全包结束后凭聊天补写。
+- 内容开发的拆批、关键接口前置审阅和审阅意见闭合遵循 `docs/development/README.md`。实现记录随有效结论原位更新；PR 正文和项目文档统一按[记录粒度](docs/development/README.md#记录粒度)保留合入前后的变化与最终验收。
 - `tests/support/qiao_content.lua` 为测试专用内容，不得发布。实装与验证进度集中记录在 `docs/development/status.md`，接口及验收依据另见开发实现文档，对外说明须与当前实现一致。
 - `docs/rules/` 与 `rulebook/` 的规则类内容由负责规则判断与审阅的角色维护。委派执行者默认只读；需要修改时，须先说明具体文件、理由和拟议改动，经负责人审阅并明确允许后再修改。
 - 需要 UI 素材时，先向用户说明需求并索取原材料，再按指示加工。从零生图或绘制素材须事先得到用户明确批准。
@@ -33,6 +33,7 @@
 - 提交前核对项目规范、正式规则底稿及开发状态的一致性；创建或更新 PR 时先读取 `.github/pull_request_template.md`，按最终范围填写。优先围绕可独立验收的目标拆分 PR，参考数据导入与临时诊断工具避免无关混入。
 
 - 新增、修复或审阅汉晋武将技能、卡牌效果及相关交互时，使用项目 skill `.agents/skills/hanjin-content-development/SKILL.md`，按需查阅相关资料；不支持 skill 加载的 agent 直接读取该文件。短指令中的“审阅”“实装”“安排 DSH 实装”按 skill 的默认流程执行，无须用户重复交代步骤；未指定委派时由当前 agent 完成，已有明确协作配置则遵循配置。纯格式或无关文档修改不必加载。规范描述编写见 `docs/development/normalized-descriptions.md`，保持卡面描述、规则抽象和引擎代码的职责区别。
+- 审阅、补充或修复机器人玩家或托管策略时，使用 [hanjin-robot-strategy skill](.agents/skills/hanjin-robot-strategy/SKILL.md)，沿真实请求核对候选、决策和回包。涉及游戏规则或公共结算时，同时沿用汉晋内容开发流程。
 - 审阅中发现需要用户决定的问题，应在本轮直接提问，说明具体场景与分歧。收到答复后，将确认的结果及依据写入对应项目文档，并核对受影响的登记或规范。仅审阅或仅评论时，在交付中指出应写回的位置，由获授权的执行者更新。不把待裁定问题留到实装阶段。
 
 - 配置、替换或导入项目图片与音效素材时，使用项目 skill `.agents/skills/hanjin-asset-development/SKILL.md`，并按 `docs/development/assets.md` 核对实际程序 ID、保存目录、命名与发布接线。

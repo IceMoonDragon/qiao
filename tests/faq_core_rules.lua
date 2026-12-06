@@ -7,8 +7,11 @@ local H = require "packages.hegemony.util"
 local A = require "packages.qiao.pkg.qiao_mode.rules.ascension"
 local Adaptation = require "packages.qiao.pkg.qiao_mode.rules.adaptation"
 local FaqRules = require "packages.qiao.pkg.qiao_mode.rules.faq_core_rules"
+local Dianhou = require "packages.qiao.pkg.qiao_mode.rules.dianhou"
 local support = __dofile("../../../tests/support/hegemony.lua")
 local content = __dofile("../../../tests/support/ascension_content.lua")
+local clientRoom = __dofile("../../../tests/support/client_room.lua")
+local skillTest = __dofile("../../../tests/support/skill_test.lua")
 
 local G = content.generals
 local addedClientIds = {}
@@ -80,6 +83,52 @@ end
 
 Testfaq_core_rules = {}
 Testfaq_core_rules.tearDown = cleanupRoom
+
+function Testfaq_core_rules:testRealDeathDoesNotAwardVictoryBeforeHiddenOverflow()
+  local room = createQiaoRoomWithPlayers(6)
+  local players = room.players
+  local hidden = players[4]
+  FkTest.runInRoom(function()
+    for i = 1, 3 do
+      content.setupRevealed(room, players[i], "qiao_test__qun_1", "qiao_test__qun_2", "qun")
+    end
+    content.setupHidden(room, hidden, "qiao_test__qun_1", "qiao_test__qun_2", "qun")
+    for i = 5, 6 do
+      content.setupRevealed(room, players[i], "qiao_test__shu_1", "qiao_test__shu_2", "shu")
+    end
+    room:killPlayer { who = players[6] }
+    room:killPlayer { who = players[5] }
+  end)
+  lu.assertFalse(room.game_finished)
+  lu.assertEquals(hidden.kingdom, "unknown")
+  lu.assertEquals(hidden.general, "anjiang")
+  FkTest.runInRoom(function() hidden:revealGeneral(false) end)
+  lu.assertEquals(hidden.kingdom, "wild")
+  lu.assertFalse(room.game_finished)
+end
+
+function Testfaq_core_rules:testWinnerCountsDeadMembersAndAllUnresolvedSeats()
+  local room = createQiaoRoomWithPlayers(6)
+  local players = room.players
+  FkTest.runInRoom(function()
+    content.setupRevealed(room, players[1], "qiao_test__qun_1", "qiao_test__qun_2", "qun")
+    for i = 2, 3 do
+      content.setupHidden(room, players[i], "qiao_test__qun_1", "qiao_test__qun_2", "qun")
+    end
+    for i, kingdom in ipairs({ "qun", "wei", "shu" }) do
+      local player = players[i + 3]
+      player.dead = true
+      player.kingdom = kingdom
+      table.removeOne(room.alive_players, player)
+    end
+    local mode = room:getGameMode()
+    lu.assertEquals(mode:getWinner(players[6]), "")
+    lu.assertEquals(players[2].general, "anjiang")
+    lu.assertEquals(players[3].general, "anjiang")
+    players[4].kingdom = "shu" -- 两名暗将正好填满空出的两个名额。
+    lu.assertEquals(#mode:getWinner(players[6]), 3)
+  end)
+end
 
 function Testfaq_core_rules:testTenPlayerRevealOverflowAndBoundaries()
   local room = createQiaoRoomWithPlayers(10)
@@ -250,6 +299,91 @@ function Testfaq_core_rules:testFreeModeSeatLuckFollowsRoomSetting()
   lu.assertEquals(prompts(6, 0, FaqRules.seatLuckCard), {})
 end
 
+function Testfaq_core_rules:testGameStartAwardsDianhouOnlyToEligibleSeats()
+  for _, spec in ipairs({
+    { "qiao_free_mode", 8, FaqRules.seatDianhou, { 7, 8 } },
+    { "qiao_free_mode", 6, FaqRules.seatDianhou, {} },
+    { "qiao_free_mode", 7, FaqRules.seatLuckCard, {} },
+    { "qiao_heg_mode", 7, FaqRules.seatDianhou, {} },
+  }) do
+    local mode, count, compensation, expected = table.unpack(spec)
+    local room = createQiaoRoomWithPlayers(count, { _mode = { [FaqRules.seatLuckSetting] = compensation } }, mode)
+    FkTest.runInRoom(function()
+      room.logic:trigger(fk.GameStart, room.players[1], {})
+      for _, player in ipairs(room.players) do
+        local awarded = table.contains(expected, player.seat)
+        lu.assertEquals(player:getMark(Dianhou.mark), awarded and 1 or 0)
+        lu.assertEquals(player:hasSkill(Dianhou.skill), awarded)
+      end
+      if #expected > 0 then
+        room.logic:trigger(fk.TurnStart, room.players[1], {})
+        lu.assertEquals(room.players[7]:getMark(Dianhou.mark), 1)
+        room.logic:trigger(fk.TurnStart, room.players[7], {})
+        lu.assertEquals(room.players[7]:getMark(Dianhou.mark), 0)
+        lu.assertFalse(room.players[7]:hasSkill(Dianhou.skill))
+        lu.assertEquals(room.players[8]:getMark(Dianhou.mark), 1)
+      end
+    end)
+    cleanupRoom()
+  end
+end
+
+function Testfaq_core_rules:testDianhouConvertsThroughUseAndResponseRequests()
+  local room = support.initQiaoRoom()
+  local owner, target = room.players[1], room.players[2]
+  FkTest.runInRoom(function()
+    skillTest.installBlankGenerals(room, { "wei", "shu", "wu", "qun" })
+    room:setCurrent(owner)
+    owner.phase = Player.Play
+    Dianhou.grant(room, owner)
+    Dianhou.grant(room, target)
+    clientRoom.run(room, function(players)
+      local client = Fk:getBoardGame("qiao_heg_mode").client_klass:new(ClientInstance.client)
+      local skill = Fk.skills[Dianhou.skill]
+      local function check(player, command, data, name)
+        local handler = client.request_handlers[command]:new(player, data)
+        local previous, pattern = ClientInstance.current_request_handler, Fk.currentResponsePattern
+        ClientInstance.current_request_handler = handler
+        Fk.currentResponsePattern = data and data[2] or nil
+        local ok, err = pcall(function()
+          handler:setup()
+          handler:update("SkillButton", Dianhou.skill, "click", { selected = true })
+          lu.assertEquals(skill.interaction.spec.choices, { name })
+          lu.assertEquals(skill:viewAs(player, {}).name, name)
+          handler:_finish()
+        end)
+        ClientInstance.current_request_handler, Fk.currentResponsePattern = previous, pattern
+        if not ok then error(err, 0) end
+      end
+      check(players[1], "PlayCard", nil, "qiao__slash")
+      check(players[2], "AskForResponseCard", { "", "jink", "", true, {} }, "qiao__jink")
+    end)
+
+    local function reply(name, targets)
+      return { card = { skill = Dianhou.skill, subcards = {} }, targets = targets, interaction_data = name }
+    end
+    FkTest.setNextReplies(target, { reply("qiao__jink", {}) })
+    local hp = target.hp
+    room:handleUseCardReply(owner, reply("qiao__slash", { target.id }))
+    lu.assertEquals(target.hp, hp)
+    lu.assertEquals(owner:getMark(Dianhou.mark), 0)
+    lu.assertEquals(target:getMark(Dianhou.mark), 0)
+
+    Dianhou.grant(room, owner)
+    local wrongCard = room:handleUseCardReply(owner, reply("qiao__jink", {}), { pattern = "slash", is_response = true })
+    lu.assertEquals(wrongCard, Dianhou.skill)
+    lu.assertEquals(owner:getMark(Dianhou.mark), 1)
+    FkTest.setNextReplies(owner, { reply("qiao__slash", {}) })
+    local response = room:askToResponse(owner, { pattern = "slash", cancelable = true })
+    lu.assertNotNil(response)
+    lu.assertEquals(response.card.name, "qiao__slash")
+    lu.assertEquals(response.card:getColorString(), "nocolor")
+    lu.assertEquals(response.card.subcards, {})
+    room:responseCard(response)
+    lu.assertEquals(owner:getMark(Dianhou.mark), 0)
+  end)
+end
+
 function Testfaq_core_rules:testFreeModeUsesTwoRedrawsAndSixPlayerCollectionIgnoresRoomLuck()
   local asked8 = {}
   local p7Redraws = 0
@@ -397,6 +531,106 @@ function Testfaq_core_rules:testYinyangFishUniversalCapAtFive()
   end)
 end
 
+-- 走本模式注册的出牌客户端：普通先驱点确定，野心家点选项直接提交。
+local function useVanguard(room, owner, target, mark, canView)
+  local name = mark == "wild" and "wild_skill&" or "vanguard_skill&"
+  local reply
+  clientRoom.run(room, function(players)
+    local board = Fk:getBoardGame("qiao_heg_mode")
+    local handler = board.client_klass:new(ClientInstance.client).request_handlers.PlayCard:new(players[owner.seat])
+    handler.change = {}
+    handler:setup()
+    lu.assertTrue(handler:skillButtonValidity(name))
+    handler:update("SkillButton", name, "click", { selected = true })
+    lu.assertEquals(handler:targetValidity(target.id), canView)
+    local function wildEnabled()
+      local item = handler.scene:getAllItems("Interaction")["1"]
+      return table.contains(item.refresh_data or item.spec.options, "wild_vanguard")
+    end
+    if mark == "wild" then
+      lu.assertTrue(wildEnabled(), "有合法目标时预选后可直接点先驱")
+      if canView then
+        lu.assertEquals(handler.selected_targets, { target.id })
+        handler:update("Photo", target.id, "click", { selected = false })
+        lu.assertFalse(wildEnabled(), "取消观看目标后，先驱选项应置灰")
+      end
+    else
+      lu.assertEquals(handler.selected_targets, canView and { target.id } or {})
+      lu.assertTrue(handler:feasible())
+    end
+    if canView then handler:update("Photo", target.id, "click", { selected = true }) end
+    if mark == "wild" then
+      lu.assertTrue(wildEnabled())
+      handler:update("Interaction", "1", "finish", "wild_vanguard")
+    else
+      lu.assertTrue(handler:feasible())
+    end
+    local notify = ClientInstance.notifyUI
+    ClientInstance.notifyUI = function(_, cmd, data) if cmd == "ReplyToServer" then reply = data end end
+    local ok, err = pcall(handler.update, handler, "Button", "OK", "click", {})
+    ClientInstance.notifyUI = notify
+    if not ok then error(err) end
+  end)
+  lu.assertNotNil(reply)
+  lu.assertEquals(reply.targets, canView and { target.id } or {})
+  local before = owner:getMark("@!!" .. mark)
+  room:handleUseCardReply(owner, reply)
+  lu.assertEquals(owner:getMark("@!!" .. mark), before - 1)
+end
+
+function Testfaq_core_rules:testWildAndVanguardInSamePlayPhase()
+  local room = support.initQiaoRoom()
+  local owner, target = room.players[1], room.players[2]
+  FkTest.runInRoom(function()
+    skillTest.installBlankGenerals(room, {"wei", "shu", "wu", "qun"})
+    room:setCurrent(owner)
+    owner.phase = Player.Play
+    if owner:getMark("@!!vanguard") > 0 then
+      H.removeHegMark(room, owner, "vanguard", owner:getMark("@!!vanguard"))
+    end
+    local hand = owner:getCardIds("h")
+    if #hand > 0 then room:throwCard(hand, "test", owner, owner) end
+    H.addHegMark(owner, "wild", 2)
+    target:hideGeneral(true)
+    local seen = 0
+    FkTest.setRoomBreakpoint(owner, "CustomDialog", function(data)
+      if data.component.url == "packages/hegemony/qml/KnownBothBox.qml" then
+        lu.assertEquals(data.component.model.prop.cards, {target.general, target:getMark("__heg_deputy")})
+        seen = seen + 1
+      end
+      return false
+    end)
+    useVanguard(room, owner, target, "wild", true)
+    lu.assertEquals(owner:getHandcardNum(), 4)
+    H.addHegMark(owner, "vanguard", 2)
+    useVanguard(room, owner, target, "vanguard", true)
+    useVanguard(room, owner, target, "vanguard", true)
+    useVanguard(room, owner, target, "wild", true)
+    lu.assertEquals(seen, 4)
+    lu.assertFalse(owner:hasSkill("vanguard_skill&"))
+    lu.assertFalse(owner:hasSkill("wild_skill&"))
+  end)
+end
+
+function Testfaq_core_rules:testRemovedHiddenGeneralDoesNotBlockVanguard()
+  local room = support.initQiaoRoom()
+  local owner, target = room.players[1], room.players[2]
+  FkTest.runInRoom(function()
+    skillTest.installBlankGenerals(room, {"wei", "shu", "wu", "qun"})
+    room:setCurrent(owner)
+    owner.phase = Player.Play
+    target:hideGeneral(true)
+    room:setPlayerMark(target, MarkEnum.PlayerRemoved, 1)
+    if not owner:isKongcheng() then room:throwCard(owner:getCardIds("h"), "test", owner, owner) end
+    H.addHegMark(owner, "vanguard")
+    H.addHegMark(owner, "wild")
+    useVanguard(room, owner, target, "wild", false)
+    lu.assertEquals(owner:getHandcardNum(), 4)
+    useVanguard(room, owner, target, "vanguard", false)
+    lu.assertEquals(owner:getHandcardNum(), 4)
+  end)
+end
+
 function Testfaq_core_rules:testModeIsolationInUpstreamHegemony()
   local room = support.initRoom()
   local p1 = room.players[1]
@@ -404,6 +638,97 @@ function Testfaq_core_rules:testModeIsolationInUpstreamHegemony()
     room:setPlayerMark(p1, "@!!yinyangfish", 0)
     H.addHegMark(p1, "yinyangfish", 6)
     lu.assertEquals(p1:getMark("@!!yinyangfish"), 6, "上游标准国战不应受汉晋阴阳鱼 5 上限约束")
+  end)
+end
+
+function Testfaq_core_rules:testWildMarkerCanUseVanguardAfterRealVanguard()
+  local room = createQiaoRoomWithPlayers(5)
+  local p1 = room.players[1]
+  FkTest.runInRoom(function()
+    setupAllHidden(room, "wei")
+    H.addHegMark(p1, "wild", 1)
+    local wild = assert(Fk.skills["wild_skill&"])
+    local choices = wild:refresh_interaction(p1, {}, {}, {})
+    lu.assertFalse(table.contains(choices, "wild_vanguard"), "取消暗置目标后不能确认先驱")
+    lu.assertTrue(table.contains(choices, "draw2"), "可以放弃观看，改选珠联璧合")
+
+    -- 模拟已使用一枚真正的先驱标记：消耗后再次检查野心家转换。
+    H.addHegMark(p1, "vanguard", 1)
+    H.removeHegMark(room, p1, "vanguard", 1)
+    choices = wild:refresh_interaction(p1, {}, { room.players[2] }, {})
+    lu.assertTrue(table.contains(choices, "wild_vanguard"),
+      "使用过先驱标记后，野心家仍应能转化执行先驱")
+  end)
+end
+
+function Testfaq_core_rules:testCompanionDirectOptionConfirmsWithoutCardOrTarget()
+  local room = support.initQiaoRoom()
+  local owner = room.players[1]
+  FkTest.runInRoom(function()
+    skillTest.installBlankGenerals(room, {"wei", "shu", "wu", "qun"})
+    room:setCurrent(owner)
+    owner.phase = Player.Play
+    H.addHegMark(owner, "companion")
+    local before = owner:getHandcardNum()
+    local reply
+    clientRoom.run(room, function(players)
+      local client = Fk:getBoardGame("qiao_heg_mode").client_klass:new(ClientInstance.client)
+      local handler = client.request_handlers.PlayCard:new(players[1])
+      handler:setup()
+      handler:update("SkillButton", "companion_skill&", "click", { selected = true })
+      lu.assertFalse(handler:update("Button", "OK", "click", {}))
+      handler:update("Interaction", "1", "finish", "draw2")
+      local notify = ClientInstance.notifyUI
+      ClientInstance.notifyUI = function(_, command, data)
+        if command == "ReplyToServer" then reply = data end
+      end
+      local ok, err = pcall(handler.update, handler, "Button", "OK", "click", {})
+      ClientInstance.notifyUI = notify
+      if not ok then error(err, 0) end
+      handler:_finish()
+    end)
+    lu.assertNotNil(reply)
+    lu.assertEquals(reply.interaction_data, "draw2")
+    room:handleUseCardReply(owner, reply)
+    lu.assertEquals(owner:getHandcardNum(), before + 2)
+    lu.assertEquals(owner:getMark("@!!companion"), 0)
+  end)
+end
+
+function Testfaq_core_rules:testWildPeachDoesNotUseThePrefilledVanguardTarget()
+  local room = support.initQiaoRoom()
+  local owner, hidden = room.players[1], room.players[2]
+  FkTest.runInRoom(function()
+    skillTest.installBlankGenerals(room, {"wei", "shu", "wu", "qun"})
+    room:setCurrent(owner)
+    owner.phase = Player.Play
+    room:setPlayerProperty(owner, "hp", owner.maxHp - 1)
+    hidden:hideGeneral(true)
+    H.addHegMark(owner, "wild")
+    local reply
+    clientRoom.run(room, function(players)
+      local client = Fk:getBoardGame("qiao_heg_mode").client_klass:new(ClientInstance.client)
+      local handler = client.request_handlers.PlayCard:new(players[1])
+      handler:setup()
+      handler:update("SkillButton", "wild_skill&", "click", { selected = true })
+      lu.assertEquals(handler.selected_targets, { hidden.id })
+      handler:update("Interaction", "1", "finish", "companion_peach")
+      lu.assertEquals(handler.selected_targets, {})
+      local notify = ClientInstance.notifyUI
+      ClientInstance.notifyUI = function(_, command, data)
+        if command == "ReplyToServer" then reply = data end
+      end
+      local ok, err = pcall(handler.update, handler, "Button", "OK", "click", {})
+      ClientInstance.notifyUI = notify
+      if not ok then error(err, 0) end
+      handler:_finish()
+    end)
+    lu.assertNotNil(reply)
+    lu.assertEquals(reply.targets, {})
+    lu.assertEquals(reply.interaction_data, "companion_peach")
+    room:handleUseCardReply(owner, reply)
+    lu.assertEquals(owner.hp, owner.maxHp)
+    lu.assertEquals(owner:getMark("@!!wild"), 0)
   end)
 end
 

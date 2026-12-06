@@ -9,13 +9,16 @@ skill:addEffect(fk.TargetConfirmed, {
       and p:hasSkill(skill.name)
       and data:isOnlyTarget(p)
       and M.present(data.from)
-      and H.compareKingdomWith(p, data.from, true)
+      and not H.compareKingdomWith(p, data.from)
       and not data.from:isNude()
       and p:getMark(skill.name .. "-turn") == 0
   end,
   on_use = function(self, event, target, p, data)
     local room, source = p.room, data.from
-    local id = room:askToChooseCard(p, { target = source, flag = "he", skill_name = skill.name })
+    local id = room:askToChooseCard(p, {
+      target = source, flag = "he", skill_name = skill.name,
+      prompt = "#qiao_jieshou-discard::" .. source.id .. ":" .. skill.name,
+    })
     room:throwCard(id, skill.name, source, p)
     local others = room:getOtherPlayers(source)
     room:sortByAction(others)

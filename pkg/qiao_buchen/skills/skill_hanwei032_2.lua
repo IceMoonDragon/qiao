@@ -1,11 +1,12 @@
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 local skill = fk.CreateSkill { name = "qiao__skill_hanwei032_2" }
 skill.qiaoImplemented = true
 skill:addEffect(fk.Damaged, {
-  can_trigger = function(self, event, target, p) return target == p and p:hasSkill(skill.name) and not p:isNude() end,
+  can_trigger = function(self, event, target, p) return target == p and p:hasSkill(skill.name) and Discard.discardableCount(p, {include_equip = true, skill_name = skill.name}) > 0 end,
   on_cost = function(self, event, target, p)
     local ids = p.room:askToDiscard(
       p,
-      { min_num = 1, max_num = 2, include_equip = true, cancelable = true, skill_name = skill.name, skip = true }
+      { min_num = 1, max_num = 2, include_equip = true, cancelable = true, skill_name = skill.name, skip = true, prompt = "#qiao_liejie-cost" }
     )
     if #ids == 0 then return false end
     event:setCostData(self, { cards = ids })
@@ -19,9 +20,10 @@ skill:addEffect(fk.Damaged, {
     p:drawCards(#ids, skill.name)
     local source = data.from
     if red == 0 or p.dead or not source or source.dead then return end
-    local legal = table.filter(source:getCardIds("he"), function(id) return not source:prohibitDiscard(id) end)
+    local payment = {min_num = red, max_num = red, discard_mode = "cost", include_equip = true,
+      cancelable = false, skill_name = skill.name, prompt = "#qiao_liejie-pay:::" .. red}
     if
-      #legal >= red
+      Discard.check(source, payment).executable
       and room:askToChoice(
           source,
           {
@@ -32,10 +34,7 @@ skill:addEffect(fk.Damaged, {
         )
         == "qiao_liejie_discard"
     then
-      room:askToDiscard(
-        source,
-        { min_num = red, max_num = red, include_equip = true, cancelable = false, skill_name = skill.name }
-      )
+      room:askToDiscard(source, payment)
     else
       p:drawCards(red, skill.name)
     end

@@ -100,6 +100,38 @@ function Testqiao_dual_mounts:testSingleMountReplacesDualAndFreesTheOtherSlot()
   end)
 end
 
+function Testqiao_dual_mounts:testActivePlacementDualMountReplacesBothSlots()
+  local placement = require "packages.qiao.pkg.qiao_mode.rules.mount_placement"
+  local room, user = FkTest.room, p(1)
+  local offensive = place(user, CHITU, Card.Heart, 6)
+  local defensive = place(user, JUEYING, Card.Spade, 6)
+  local six = toHand(user, SIX, Card.Heart, 13)
+  inRoom(function()
+    lu.assertEquals(placement.put(room, user, six.id, "test", user), { six.id })
+    lu.assertEquals(room:getCardArea(six.id), Card.PlayerEquip)
+    lu.assertEquals(room:getCardArea(offensive.id), Card.DiscardPile)
+    lu.assertEquals(room:getCardArea(defensive.id), Card.DiscardPile)
+    lu.assertEquals(user:getEquipments(Card.SubtypeOffensiveRide), { six.id })
+    lu.assertEquals(user:getEquipments(Card.SubtypeDefensiveRide), { six.id })
+  end)
+end
+
+function Testqiao_dual_mounts:testActivePlacementSingleRideReplacesDualMount()
+  local placement = require "packages.qiao.pkg.qiao_mode.rules.mount_placement"
+  local room, user = FkTest.room, p(1)
+  local six = place(user, SIX, Card.Heart, 13)
+  local chitu = toHand(user, CHITU, Card.Heart, 6)
+  inRoom(function()
+    lu.assertEquals(placement.put(room, user, chitu.id, "test", user), { chitu.id })
+    lu.assertEquals(room:getCardArea(chitu.id), Card.PlayerEquip)
+    lu.assertEquals(room:getCardArea(six.id), Card.DiscardPile,
+      "双栏坐骑只移动一次")
+    lu.assertEquals(user:getEquipments(Card.SubtypeOffensiveRide), { chitu.id })
+    lu.assertEquals(#user:getEquipments(Card.SubtypeDefensiveRide), 0,
+      "另一栏随之腾空")
+  end)
+end
+
 function Testqiao_dual_mounts:testDirectPlacementRequiresEmptyDualSlots()
   local room, user = FkTest.room, p(1)
   local chitu = place(user, CHITU, Card.Heart, 7)
@@ -185,6 +217,27 @@ function Testqiao_dual_mounts:testNormalMountReplacingLinxiaoRecoversOnce()
     lu.assertEquals(room:getCardArea(chitu.id), Card.PlayerEquip)
     lu.assertEquals(room:getCardArea(lin.id), Card.DiscardPile)
     lu.assertEquals(current.hp, current.maxHp, "普通坐骑换下临筱玉舆由当前回合角色回复一次")
+  end)
+end
+
+function Testqiao_dual_mounts:testLinxiaoLeavingSettlesAfterXiaoji()
+  local room, current = FkTest.room, p(1)
+  local lin = place(current, LIN, Card.Spade, 5)
+  local xiaoji = "qiao__skill_wu008_2"
+  local handAtXiaoji
+  inRoom(function()
+    room:handleAddLoseSkills(current, xiaoji, nil, false, true)
+    local before = current:getHandcardNum()
+    skill_test.withSkillRequests(room, xiaoji, {
+      askToSkillInvoke = function()
+        handAtXiaoji = current:getHandcardNum()
+        return true
+      end,
+    }, function()
+      room:moveCardTo(lin.id, Card.DiscardPile, nil, fk.ReasonPutIntoDiscardPile, "test", nil, true, current)
+    end)
+    lu.assertEquals(handAtXiaoji, before, "先询问枭姬，再结算临筱玉舆")
+    lu.assertEquals(current:getHandcardNum(), before + 2)
   end)
 end
 
@@ -334,7 +387,9 @@ function Testqiao_dual_mounts:testFeiyunUsesOnlyTheApplicableDirection()
   end)
 end
 
-function Testqiao_dual_mounts:testFormalPackageLoadsAndTemplateEntitySync()
+Testqiao_dual_mounts_metadata = {}
+
+function Testqiao_dual_mounts_metadata:testFormalPackageLoadsAndTemplateEntitySync()
   local pack = Fk.packages.qiao_cards
   lu.assertNotNil(pack, "正式卡包必须加载")
   local qiao = pack.qiao_cards
@@ -431,4 +486,4 @@ function Testqiao_dual_mounts:testClientDistanceUsesPublicRoomState()
   if not ok then error(err) end
 end
 
-return { name = "qiao_dual_mounts" }
+return { name = "qiao_dual_mounts" }, { name = "qiao_dual_mounts_metadata" }

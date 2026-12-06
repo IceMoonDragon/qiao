@@ -78,8 +78,7 @@ GeneralsOverview {
   GeneralCardPresentation {
     id: guestPresentation
     enabledInContext: overview.showingGuests
-    factions: overview.registeredGuests
-    onlyRegistered: true
+    registeredGuests: overview.registeredGuests
   }
 
   Component {
@@ -98,6 +97,7 @@ GeneralsOverview {
       SkillReferencePane {
         id: skillPane
         viewport: skillViewport
+        generalCardPresentation: guestPresentation
         width: skillViewport.width - 4
         x: 2
         active: visible && overview.visible && overview.generalDetailPopup.visible

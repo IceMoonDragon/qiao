@@ -160,6 +160,23 @@ function M.isSoldier(name)
   return M.soldier_generals[name] ~= nil
 end
 
+--- 公开明置的武将牌数，不含士兵、翼从和偏将牌。
+--- 君主与专属野心家仍是武将牌，计入此数；不能直接使用只数非暗置
+--- 位置的上游 `getGeneralsRevealedNum`，否则士兵会冒充武将牌。
+---@param player Player?
+---@return integer
+function M.revealedGeneralNum(player)
+  if player == nil then return 0 end
+  local num = 0
+  for _, deputy in ipairs({ false, true }) do
+    local name = M.publicGeneral(player, deputy)
+    if name ~= "" and name ~= "anjiang" and not M.isSoldier(name) then
+      num = num + 1
+    end
+  end
+  return num
+end
+
 ---@param name string
 ---@return boolean
 function M.isWhiteSoldier(name)
@@ -209,6 +226,10 @@ end
 function M.isWildGeneral(name)
   local general = Fk.generals[name]
   return general ~= nil and general.kingdom == "wild"
+end
+
+function M.isRemovalProtected(player, isDeputy)
+  return M.isLordPosition(player, isDeputy) or M.isWildGeneral(M.publicGeneral(player, isDeputy))
 end
 
 ---@param skillName string
@@ -354,6 +375,7 @@ end
 ---@field kingdom_allowed? fun(from: ServerPlayer, to: ServerPlayer): boolean
 ---@field allow_wild? boolean Explicit permission for wild-exclusive generals.
 ---@field allowed_generals? table<string, boolean> Per-card explicit permissions.
+---@field lijie? boolean Permit only the printed 历劫 exchange of two main generals.
 
 ---@param room Room
 ---@param first table
@@ -395,10 +417,13 @@ function M.validate(room, first, second, options)
     end
   end
 
-  -- 君主武将牌不能被选择或实际交换，包括暗置的牌。此限制没有例外选项，
-  -- 只检查所选位置实际持有的牌；另一位置仍按其自身条件判断。
+  -- 历劫只放行明置的君司马衷与另一晋角色主将的交换；其他君主保护仍生效。
+  local lijie = options.lijie == true and not a.isDeputy and not b.isDeputy
+    and a.player ~= b.player and a.player.kingdom == "jin" and b.player.kingdom == "jin"
   for _, side in ipairs({ a, b }) do
-    if M.isLordPosition(side.player, side.isDeputy) then
+    if M.isLordPosition(side.player, side.isDeputy)
+      and not (lijie and M.publicGeneral(side.player, false) == "qiao_heg__em_jin040"
+        and side.player:hasShownSkill("qiao__skill_em_jin040_3")) then
       return false, "restricted_lord"
     end
   end
@@ -522,6 +547,24 @@ function M.recordSkillEffect(player, data)
     if branch then
       bumpCounts(branchCounts(entry.branches, root, branch), 1)
     end
+  end
+end
+
+-- 借次数只移动阶段额度。回合、轮次、整局及分支的发动记录仍属于实际发动的技能。
+function M.adjustPhaseSkillUses(player, name, delta)
+  local scope = Player.HistoryPhase
+  local uses = player:usedSkillTimes(name, scope)
+  local effects = player:usedEffectTimes(name, scope)
+  local main = "#" .. name .. "_main_skill"
+  player:setSkillUseHistory(name, uses + delta, scope)
+  player:setSkillUseHistory(main, effects + delta, scope)
+  local owner = M.skillOwner(player, name)
+  if not owner then return end
+  local sameName = require "packages.qiao.pkg.qiao_mode.rules.same_name_skills"
+  local entry = cardLedger(player.room, owner, true)
+  for _, key in ipairs({ name, main }) do
+    local counts = historyCounts(entry.history, sameName.canonicalHistoryKey(key))
+    counts[scope] = counts[scope] + delta
   end
 end
 
@@ -1068,9 +1111,9 @@ end
 --- Exchange two revealed general positions in one atomic rule resolution.
 ---
 -- Both selected cards must be publicly revealed.  The default policy only
--- allows players of the same current national-war kingdom.  Lord cards can
--- never be exchanged; wild-exclusive cards are rejected unless `options`
--- explicitly relaxes them (the explicit options only cover the wild rule).
+-- allows players of the same current national-war kingdom. Only 历劫 explicitly
+-- exchanges its own lord main; wild-exclusive cards are rejected unless `options`
+-- explicitly relaxes the wild-exclusive guard.
 ---
 ---@param room Room
 ---@param first table
@@ -1230,7 +1273,7 @@ function M.installLordProtection()
   if type(originalRemove) == "function" then
     util.removeGeneral = function(player, isDeputy)
       local room = player and player.room
-      if isQiaoRoom(room) and M.isLordPosition(player, isDeputy == true) then
+      if isQiaoRoom(room) and M.isRemovalProtected(player, isDeputy == true) then
         return false
       end
       return originalRemove(player, isDeputy)
