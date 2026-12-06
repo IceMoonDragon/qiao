@@ -1,0 +1,234 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  MIRROR_BRANCH: upstream-sync
+
+concurrency:
+  group: ${{ github.repository }}-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror upstream to mirror branch
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_changed: ${{ steps.compare.outputs.changed }}
+    env:
+      UPSTREAM_REPOSITORY: SSadamune/Free-kill-hanjin
+      UPSTREAM_BRANCH: main
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      
+      - name: Fetch upstream branch
+        run: |
+          set -euo pipefail
+
+          git remote add upstream "${GITHUB_SERVER_URL}/${UPSTREAM_REPOSITORY}.git"
+          git fetch --no-tags --unshallow upstream "$UPSTREAM_BRANCH"
+
+          upstream_sha="$(git rev-parse FETCH_HEAD)"
+          echo "UPSTREAM_SHA=${upstream_sha}" >> "$GITHUB_ENV"
+      
+      - id: compare
+        name: Compare with mirror branch
+        run: |
+          set -euo pipefail
+
+          current_sha="$(git ls-remote origin "refs/heads/${MIRROR_BRANCH}" | awk 'NR==1{print $1}')"
+
+          if [ "$current_sha" = "$UPSTREAM_SHA" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Mirror branch '${MIRROR_BRANCH}' already points to the upstream commit."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Mirror branch '${MIRROR_BRANCH}' needs to be aligned."
+          fi
+      
+      - name: Align mirror branch to upstream
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+
+          git push --force origin "${UPSTREAM_SHA}:refs/heads/${MIRROR_BRANCH}"
+  
+  merge:
+    name: Merge mirror branch into work branch
+    permissions:
+      contents: write
+      pull-requests: write
+    needs: mirror
+    if: needs.mirror.outputs.upstream_changed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.status.outputs.status }}
+    env:
+      WORK_BRANCH: dev
+      CONFLICT_BRANCH_PREFIX: 'automation/upstream-conflict-'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.WORK_BRANCH }}
+          fetch-depth: 0
+      
+      - name: Configure commit identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Extract mirror SHA
+        run: |
+          set -euo pipefail
+
+          mirror_sha="$(git rev-parse "origin/${MIRROR_BRANCH}")"
+          short_sha="${mirror_sha:0:12}"
+          conflict_branch="${CONFLICT_BRANCH_PREFIX}${short_sha}"
+          echo "MIRROR_SHA=${mirror_sha}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${short_sha}" >> "$GITHUB_ENV"
+          echo "CONFLICT_BRANCH=${conflict_branch}" >> "$GITHUB_ENV"
+
+      - id: check-commit
+        name: Check for existing commit
+        run: |
+          set -euo pipefail
+
+          if git merge-base --is-ancestor "$MIRROR_SHA" HEAD; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
+            echo "The upstream commit is already merged into ${WORK_BRANCH}; no action needed."
+          else
+            echo "status=changed" >> "$GITHUB_OUTPUT"
+            echo "The upstream commit is not yet merged into ${WORK_BRANCH}; proceeding with merge."
+          fi
+      
+      - id: check-open-pr
+        if: steps.check-commit.outputs.status != 'unchanged'
+        name: Check for existing pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          open_pr="$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$WORK_BRANCH" \
+            --state open \
+            --limit 100 \
+            --json number,headRefName \
+            --jq "[.[] | select(.headRefName | startswith(env.CONFLICT_BRANCH_PREFIX))][0].number // empty")"
+
+          if [ -n "$open_pr" ]; then
+            echo "status=conflict-pr-pending" >> "$GITHUB_OUTPUT"
+            echo "Conflict PR #${open_pr} is still open; waiting for manual resolution."
+          else
+            echo "status=merge" >> "$GITHUB_OUTPUT"
+            echo "No existing conflict PR found; proceeding with merge."
+          fi
+      
+      - id: attempt-merge
+        if: steps.check-commit.outputs.status != 'unchanged' && steps.check-open-pr.outputs.status != 'conflict-pr-pending'
+        name: Attempt merge
+        run: |
+          set -euo pipefail
+
+          if git merge --no-ff --no-edit "$MIRROR_SHA"; then
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+            echo "Merge successful; no conflicts detected."
+            exit 0
+          fi
+
+          if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "::error title=Unexpected failure,file=.github/workflows/sync-upstream.yml,line=149,endLine=149::Merge failed without unresolved files; treating this as an unexpected error."
+            exit 1
+          fi
+
+          git merge --abort
+          echo "status=conflict" >> "$GITHUB_OUTPUT"
+          echo "Merge resulted in conflicts; manual resolution required."
+
+      - id: status
+        if: ${{ ! cancelled() }}
+        name: Consolidate status
+        run: |
+          set -euo pipefail
+
+          if [ "${{ steps.check-commit.outputs.status }}" = "unchanged" ]; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.check-open-pr.outputs.status }}" = "conflict-pr-pending" ]; then
+            echo "status=conflict-pr-pending" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.attempt-merge.outputs.status }}" = "merged" ]; then
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.attempt-merge.outputs.status }}" = "conflict" ]; then
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=unexpected" >> "$GITHUB_OUTPUT"
+          fi
+        
+      - name: Push clean merge to work branch
+        if: steps.status.outputs.status == 'merged'
+        run: |
+          set -euo pipefail
+          git push origin "HEAD:refs/heads/${WORK_BRANCH}"
+
+      - id: check-pr
+        if: steps.status.outputs.status == 'conflict'
+        name: Check whether this conflict PR already exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          existing_pr="$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$WORK_BRANCH" \
+            --state all \
+            --limit 100 \
+            --head "${GITHUB_REPOSITORY_OWNER}:${CONFLICT_BRANCH}" \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          if [ -n "$existing_pr" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Conflict PR #${existing_pr} already records this upstream snapshot."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No existing conflict PR found; a new one will be created."
+          fi
+      
+      - name: Push conflict snapshot branch
+        if: steps.check-pr.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+
+          git push origin "${MIRROR_SHA}:refs/heads/${CONFLICT_BRANCH}"
+
+      - name: Create conflict PR
+        if: steps.check-pr.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$WORK_BRANCH" \
+            --head "$CONFLICT_BRANCH" \
+            --title "Resolve upstream sync conflict (${SHORT_SHA})" \
+            --body "This PR contains a snapshot of the upstream commit ${MIRROR_SHA} that could not be automatically merged into ${WORK_BRANCH}. Please resolve the conflicts manually."
+
+  publish:
+    name: Publish after automatic merge
+    permissions:
+      contents: write
+    needs: merge
+    if: needs.merge.outputs.status == 'merged'
+    uses: $/.github/workflows/extract-to-main.yml
