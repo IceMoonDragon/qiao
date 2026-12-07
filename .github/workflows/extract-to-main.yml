@@ -19,11 +19,13 @@ env:
     /pkg/**
     /qml/**
     *.lua
-    /LICENSE
+    !tests/**
+    /dependencies.lock.json
     /README.md
   PRESERVED_PATHS: |
     /.github/workflows/*.yml
     /.gitignore
+    /LICENSE
 
 concurrency:
   group: ${{ github.repository }}-extract-to-main
