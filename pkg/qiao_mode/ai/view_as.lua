@@ -1,6 +1,7 @@
 local Cards = require "packages.qiao.pkg.qiao_mode.ai.cards"
 local Cost = require "packages.qiao.pkg.qiao_mode.ai.costs"
 local Requests = require "packages.qiao.pkg.qiao_mode.ai.requests"
+local RoundSkills = require "packages.qiao.pkg.qiao_mode.ai.round_skills"
 local Damage = require "packages.qiao.pkg.qiao_mode.ai.damage"
 local Reactions = require "packages.qiao.pkg.qiao_mode.ai.damage_reactions"
 local Removal = require "packages.qiao.pkg.qiao_mode.ai.removal"
@@ -12,6 +13,7 @@ local Nullification = require "packages.qiao.pkg.qiao_mode.ai.nullification"
 local BattleRoyal = require "packages.qiao.pkg.qiao_mode.rules.battle_royal"
 local BuchenResponse = require "packages.qiao.pkg.qiao_mode.ai.buchen_response"
 local HegemonyMarks = require "packages.qiao.pkg.qiao_mode.ai.hegemony_marks"
+local Dianhou = require "packages.qiao.pkg.qiao_mode.rules.dianhou"
 local Tianbing = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_lord_qun"
 local Bafang = require "packages.qiao.pkg.qiao_bingqing.fa_yuanshao"
 local Ci = require "packages.qiao.pkg.qiao_generals.util.jin_ci"
@@ -45,6 +47,7 @@ local function targetedReply(ai, card, cost, skill)
       local damage = Damage.cardAmount(card, nil, ai.player)
       if damage < target.hp + target.shield or target:getHandcardNum() > 2 then return end
     end
+    if value and skill == weijing and not RoundSkills.weijing(ai, value) then return end
     return value
   end
   local targetLimit = card.trueName == "slash" and ai.player:getMark("qiao_wu012_tianyi_win-turn") > 0 and 2 or 1
@@ -60,16 +63,22 @@ local function convert(ai, result, budget, useTarget, cuipoIndex)
       ai:selectSkill(name, true)
       if name == xiewei then ai.handler:updateInteraction(result) end
       if name == BattleRoyal.SKILL then ai.handler:updateInteraction("qiao__" .. result) end
-      if name == weijing then ai.handler:updateInteraction(result) end
       if name == weijing then
+        ai.handler:updateInteraction(result)
         local card = ai.handler:getUsingCard()
         if card and card.trueName == result and (not cuipoIndex or Cards.matchesCuipo(ai, card, cuipoIndex)) then
-          local cost = 0
-          for _, id in ipairs(card.subcards) do cost = cost + Cost.value(ai, id, result) end
-          if not budget or cost <= budget then
-            local reply = useTarget and targetedReply(ai, card, cost, name) or Requests.reply(ai)
-            if reply ~= "" then return reply end
+          local reply
+          if useTarget then
+            reply = targetedReply(ai, card, 0, name)
+          else
+            local effect = Damage.effect(ai, ai.player)
+            local incoming = effect and Damage.incoming(ai, effect, ai.player)
+            if not incoming or (result == "jink" and incoming.unsafe)
+              or RoundSkills.weijing(ai, -incoming.balance) then
+              reply = Requests.reply(ai)
+            end
           end
+          if reply and reply ~= "" then return reply end
         end
         ai:unSelectAllTargets()
       end
@@ -208,7 +217,7 @@ local function wine(ai, dying)
   local useful
   if not dying then
     local plan = Slash.plan(ai, { safe = Cards.safeDamage })
-    useful = plan.free + math.min(plan.normal, plan.limit) > 0
+    useful = plan.free + math.min(plan.normal, plan.limit) > 0 or Cards.hasDianhouSlash(ai)
     if not useful then return end
   end
   local enabled = ai:getEnabledSkills()
@@ -426,9 +435,30 @@ local function keshou(ai, name, budget)
   ai:unSelectAll()
 end
 
+function M.dianhou(ai, pattern, useTarget)
+  if (pattern ~= "slash" and pattern ~= "jink") or not table.contains(ai:getEnabledSkills(), Dianhou.skill) then return end
+  local ordinary = ai.command == "PlayCard" and Cards.bestPhysicalSlashValue(ai)
+  ai:selectSkill(Dianhou.skill, true)
+  ai.handler:updateInteraction(pattern == "slash" and "qiao__slash" or "qiao__jink")
+  local card = ai.handler:getUsingCard()
+  local reply
+  if card and card.trueName == pattern then
+    if useTarget then
+      reply = scoredTargets(ai, card, function(target)
+        local value = Cards.dianhouSlashValue(ai, card, target)
+        if value and (not ordinary or value + 1 >= ordinary) then return value end
+      end)
+    else
+      reply = Requests.reply(ai)
+    end
+  end
+  if reply and reply ~= "" then return reply end
+  ai:unSelectAll()
+end
+
 function M.response(ai, pattern)
   local budget = Health.baseUnit(ai) * (ai.player.hp <= 1 and 1 or 2 / 3)
-  return Cards.respond(ai, pattern) or convert(ai, pattern, budget, false)
+  return M.dianhou(ai, pattern) or Cards.respond(ai, pattern) or convert(ai, pattern, budget, false)
     or (pattern == "slash" and tianbing(ai, false))
     or (pattern == "slash" and spearSlash(ai, false, budget))
     or (pattern == "jink" and keshou(ai, "qiao__jink", budget)) or SpViewAs.answer(ai, pattern, budget)
@@ -448,15 +478,17 @@ function M.previewAnswer(ai, name, command, data, excluded)
       return table.filter(enabled(self, pattern), function(id) return id ~= excluded end)
     end
   end
+  local previousDianhou = Dianhou.swapRobotRequest(probe.player, function() return probe.handler end)
   local ok, reply = pcall(function()
     Fk.currentResponsePattern = data.pattern
     probe.handler = room.request_handlers[command]:new(ai.player, request)
     probe.handler:setup()
     if command == "AskForUseCard" and name == "slash" then
-      return Cards.playEnemySlash(probe) or M.slash(probe)
+      return M.dianhou(probe, "slash", true) or Cards.playEnemySlash(probe) or M.slash(probe)
     end
     return M.response(probe, name)
   end)
+  Dianhou.swapRobotRequest(probe.player, previousDianhou)
   room.current_request_handler, Fk.currentResponsePattern = previousHandler, previousPattern
   if not ok then error(reply, 0) end
   if type(reply) == "table" then return reply end

@@ -13,7 +13,10 @@ Testqiao_robot_limited_play = { setup = support.initQiaoRoom, tearDown = support
 local function scenario(fn)
   local ok, err
   FkTest.runInRoom(function()
-    ok, err = xpcall(fn, debug.traceback, FkTest.room)
+    local room = FkTest.room
+    -- These scenarios assert fixed decisions; personality variation is tested separately.
+    for _, player in ipairs(room.players) do player.ai.personalityAxes = nil end
+    ok, err = xpcall(fn, debug.traceback, room)
   end)
   assert(ok, err or "limited play scenario did not reach its assertions")
 end

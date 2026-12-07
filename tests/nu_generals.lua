@@ -135,6 +135,26 @@ function T:testLizhiDrawThresholdAndRealDistributionOnDying()
     lu.assertEquals(a:getMark("qiao_zhouyou-turn"), 1)
   end)
 end
+function T:testZhouyouRobotDistributesThreeCardsToAConfirmedAlly()
+  run(function(room, tao, ally)
+    fixture.installBlankGenerals(room, { "han", "han", "wei", "wei", "wei", "wei", "wei", "wei" })
+    general(room, tao, "han055")
+    tao.serverplayer:setState(fk.Player_Robot)
+    tao.ai.personalityAxes = nil
+    tao:throwAllCards("he")
+    local cards = {
+      card(room, tao, "qiao__slash").id,
+      card(room, tao, "qiao__lightning").id,
+      card(room, tao, "qiao__peach").id,
+    }
+    room:setPlayerProperty(tao, "hp", 0)
+    lu.assertTrue(tao.ai:isFriend(ally))
+    room.logic:trigger(fk.EnterDying, tao, { who = tao })
+    lu.assertEquals(tao.hp, 1)
+    for _, id in ipairs(cards) do lu.assertIs(room:getCardOwner(id), ally) end
+  end)
+end
+
 function T:testGongqiChangesRangeAndDiscardsOpponentsCard()
   run(function(room, han, to)
     general(room, han, "wu028")
@@ -172,13 +192,25 @@ function T:testKangruiChangesNextDamageAndThenMaxHandBase()
   run(function(room, actor, zhang, victim)
     general(room, zhang, "shu054")
     local base, hp = actor:getMaxCards(), victim.hp
+    local Status = require "packages.qiao.pkg.qiao_mode.skill_status"
+    local function getState(mark)
+      return table.find(Status.forPlayer(actor), function(state) return state.id == mark end)
+    end
     fixture.withSkillRequests(room, id("shu054_2"), { askToChoice = function() return "qiao_kangrui_damage" end }, function()
       room:loseHp(actor, 1, "test")
       lu.assertEquals(actor:getMark("qiao_kangrui_limit-turn"), 0)
+      local damage = getState("qiao_kangrui_damage-turn")
+      lu.assertEquals(damage.value, "加伤")
+      lu.assertEquals(damage.description, "下次造成的伤害+1，然后手牌上限为0。")
+      lu.assertNil(getState("qiao_kangrui_limit-turn"))
       room:damage { from = actor, to = victim, damage = 1 }
     end)
     lu.assertEquals(victim.hp, hp - 2)
     lu.assertEquals(actor:getMark("qiao_kangrui_limit-turn"), 1)
+    lu.assertNil(getState("qiao_kangrui_damage-turn"))
+    local limit = getState("qiao_kangrui_limit-turn")
+    lu.assertFalse(limit.parameterized)
+    lu.assertEquals(limit.description, "手牌上限为0。")
     lu.assertTrue(actor:getMaxCards() < base)
   end)
 end
@@ -743,8 +775,9 @@ function T:testSizhenRequestKeepsTianyiStatusAndOrdinarySlashCounts()
             local virtual = Fk:cloneCard("qiao__slash")
             lu.assertEquals(policy.activePolicy(Fk:currentRoom(), requester, virtual).kind, policy.KIND_BYPASS_DISTANCE)
             lu.assertNil(policy.activePolicy(Fk:currentRoom(), active, virtual))
-            local state = table.find(board:skillStates(active.id), function(entry) return entry.id == tianyi end)
-            lu.assertEquals(state.value, "胜·剩1")
+            local state = table.find(board:skillStates(active.id), function(entry) return entry.id == "slash_count" end)
+            lu.assertEquals(state.value, "1/2")
+            lu.assertEquals(state.description, "用杀次数 1\n天义 上限+1")
           end)
           ClientInstance.current_request_handler = previous
           assert(ok, err)

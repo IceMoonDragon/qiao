@@ -8,6 +8,7 @@ import LunarLtk
 import LunarLtk.Components as LtkComponents
 import LunarLtk.Components.Photo as PhotoElements
 import LunarLtk.Models as LtkModels
+import LunarLtk.Models.Popups as LtkPopupModels
 import LunarLtk.Pages
 import LunarLtk.Pages.InfoPopups as Info
 import "GuestIllustration.js" as GuestIllustration
@@ -63,6 +64,22 @@ Room {
   property int playerDetailSkillsRevision: 0
   property int skillStatusRevision: 0
   property int discardCount: 0
+  property var activePromptSkip: null
+
+  function skipActivePrompt() {
+    const info = room.activePromptSkip;
+    if (!info || !info.id) return;
+    room.activePromptSkip = null;
+    const targetId = info.targetId ?? room.dataModel.dashboardId;
+    ClientInstance.notifyServer("PushRequest", ["qiao_prompt_skip", info.id, "true", String(targetId)].join(","));
+    Lua.updateRequestUI("Button", "Cancel");
+  }
+
+  function resumeSkippedPrompt(skipId, targetId) {
+    if (!skipId || Lua.ev("ClientInstance.observing or ClientInstance.replaying")) return;
+    const resolvedTarget = targetId ?? room.dataModel.dashboardId;
+    ClientInstance.notifyServer("PushRequest", ["qiao_prompt_skip", skipId, "false", String(resolvedTarget)].join(","));
+  }
   property bool showSeats: false
 
   Binding {
@@ -326,6 +343,17 @@ Room {
   Component { id: edictPile; EdictPile {} }
   Component { id: kingdomGuess; KingdomGuessBadge {} }
   Component {
+    id: promptSkipButton
+    PromptSkipButton {
+      anchors.right: room.okCancel.left
+      anchors.rightMargin: 20
+      anchors.verticalCenter: room.okCancel.verticalCenter
+      visible: room.okCancel.visible && !!room.activePromptSkip
+      text: room.activePromptSkip?.label ?? ""
+      onClicked: room.skipActivePrompt()
+    }
+  }
+  Component {
     id: statusLabels
     PortraitStatusLabels {
       id: panel
@@ -404,6 +432,8 @@ Room {
             name: "qiao__skill_wu020_2", ids: cards,
             additional_prop: { selectable: true, known: true },
           });
+        } else if (entry.action === "prompt_skip_resume" && entry.skipId) {
+          room.resumeSkippedPrompt(entry.skipId, holderId);
         } else if (entry.qml) {
           const spec = entry.qml;
           const props = Object.assign({}, spec.prop);
@@ -467,8 +497,20 @@ Room {
   }
 
   onPopupItemChanged: {
+    if (popupItem?.dataModel instanceof LtkPopupModels.GameOverModel)
+      showGameOverFactions(popupItem.dataModel);
     roomGeneralAppearance.watch(popupItem);
     Qt.callLater(room.decorateArrangeCards);
+  }
+
+  function showGameOverFactions(model) {
+    // 平局的 winner 为空字符串，原生模型不会触发 onWinnerChanged。
+    if (model.winner === "" && model.tableModel.rowCount === 1)
+      model.loadSummary();
+    const factions = JSON.parse(Lua.ev("json.encode(ClientInstance:gameOverFactions())") ?? "{}");
+    model.tableModel.rows = model.tableModel.rows.map((row, seat) => Object.assign({}, row, {
+      role: seat === 0 ? `<b>${Lua.tr("Kingdom")}</b>` : Lua.tr(factions[seat] ?? "unknown"),
+    }));
   }
 
   function bindOwnHiddenGenerals(item) {
@@ -738,7 +780,10 @@ Room {
 
   Connections {
     target: room.dataModel
-    function onDeActivated() { Qt.callLater(room.refreshPileActions); }
+    function onDeActivated() {
+      room.activePromptSkip = null;
+      Qt.callLater(room.refreshPileActions);
+    }
     function onCardsMoved() {
       ++room.skillStatusRevision;
       Qt.callLater(room.bindPhotoExtras);
@@ -762,10 +807,19 @@ Room {
     refreshGeneralCardPresentation();
     refreshRobotNames();
     roomGeneralAppearance.watch(room);
-    addCallback("QiaoMoveCards", (_, data) => CardMoveVisibility.moveCards(dataModel, data, Ltk.Card, Cpp.self.id, tablePile));
+    addCallback("QiaoMoveCards", (_, data) => {
+      CardMoveVisibility.moveCards(dataModel, data, Ltk.Card, Cpp.self.id, tablePile);
+      ++room.skillStatusRevision;
+    });
     addCallback("QiaoGuestFactionsChanged", refreshGeneralCardPresentation);
     addCallback("QiaoRobotNamesChanged", refreshRobotNames);
-    addCallback("QiaoNewGame", resetLocalKingdomGuesses);
+    addCallback("QiaoNewGame", () => {
+      resetLocalKingdomGuesses();
+      room.activePromptSkip = null;
+    });
+    addCallback("QiaoPromptSkipOffer", (_, data) => {
+      room.activePromptSkip = data && data.id ? data : null;
+    });
     addCallback("QiaoSelectionFinished", refreshSeatVisibility);
     addCallback("QiaoSelectionHint", (_, data) => {
       selectionHint.cards = data[0];
@@ -810,6 +864,8 @@ Room {
           setVirtualPicture(model, name);
       }
     });
+    if (room.okCancel?.parent && !room.okCancel.parent.children.some(child => child.objectName === "qiaoPromptSkipButton"))
+      promptSkipButton.createObject(room.okCancel.parent);
     Qt.callLater(bindPhotoExtras);
     Qt.callLater(refreshSkillButtonLabels);
     Qt.callLater(refreshDiscard);

@@ -69,6 +69,11 @@ local function beginPendingRewrite(room, card, target)
   local turn = current and current:findParent(GameEvent.Turn, true)
   if turn == nil then return false end
   local use = current and current:findParent(GameEvent.UseCard, true)
+  local previous = room:getTag(PENDING_TAG)
+  if previous and previous.target ~= target.id then
+    local holder = room:getPlayerById(previous.target)
+    if holder then room:setPlayerMark(holder, "qiao_luoshui_pending-turn", 0) end
+  end
   room:setTag(PENDING_TAG, {
     turn = turn.id,
     index = index,
@@ -76,6 +81,7 @@ local function beginPendingRewrite(room, card, target)
     card = id,
     use = use and use.id or nil,
   })
+  room:setPlayerMark(target, "qiao_luoshui_pending-turn", 1)
   return true
 end
 
@@ -93,6 +99,7 @@ local function settle(room, card, target, extra)
         return player:isAlive() and not player:isRemoved()
       end)
       local chosen = candidates[1]
+      local nature = Fk:getDamageNature(fk.ThunderDamage) and fk.ThunderDamage or fk.NormalDamage
       if #candidates > 1 then
         local tos = room:askToChoosePlayers(target, {
           targets = candidates,
@@ -100,6 +107,12 @@ local function settle(room, card, target, extra)
           max_num = 1,
           skill_name = skill.name,
           prompt = "#qiao__luoshui_zhishi-damage",
+          extra_data = {
+            qiao_ai_target_effect = {
+              kind = "damage", amount = 3, nature = nature,
+              cardId = card:getEffectiveId(), cancelUsesFirst = true,
+            },
+          },
         })
         chosen = tos and tos[1] or chosen
       end
@@ -109,8 +122,7 @@ local function settle(room, card, target, extra)
           to = chosen,
           card = card,
           damage = 3,
-          damageType = Fk:getDamageNature(fk.ThunderDamage) and fk.ThunderDamage
-            or fk.NormalDamage,
+          damageType = nature,
           skillName = skill.name,
         }
       end
