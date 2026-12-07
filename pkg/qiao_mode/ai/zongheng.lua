@@ -9,6 +9,8 @@ local Requests = require "packages.qiao.pkg.qiao_mode.ai.requests"
 local Targets = require "packages.qiao.pkg.qiao_mode.rules.card_use_targets"
 local Z = require "packages.qiao.pkg.qiao_zongheng.manoeuvre"
 
+local Delayed = require "packages.qiao.pkg.qiao_mode.ai.delayed_tricks"
+
 local M = {}
 local lieshi, gushe, weimeng = "qiao__skill_han027_1", "qiao__skill_wei058_1", "qiao__skill_shu074_2"
 local boyan, fenglue, cihuang = "qiao__skill_wu089_2", "qiao__skill_qun078_1", "qiao__skill_jin042_1"
@@ -150,8 +152,7 @@ function M.active(ai, key, fields, extra)
       if ai:isFriend(to) then
         local name = base(fields[4] or "")
         local readiness = pindian[name] and math.min(3, to:getHandcardNum()) or math.min(3, to.maxHp)
-        if to:hasDelayedTrick("qiao__indulgence") then readiness = readiness * 0.25 end
-        return ai:supportScore(to, 1 + readiness)
+        return ai:supportScore(to, 1 + readiness * Delayed.playReadiness(ai, to))
       end
     end)
   elseif key == "#qiao-lieshi" or key == "#qiao_lieshi-heart" then
@@ -159,27 +160,6 @@ function M.active(ai, key, fields, extra)
     local target = id and ai.room:getPlayerById(id)
     local value = target and slashValue(ai, ai.player, target)
     return value and Cost.select(ai, 1, value) and Requests.reply(ai) or ""
-  elseif key == "#askForPindian" and type(extra.reason) == "string" then
-    local original, variant = base(extra.reason)
-    if not pindian[original] then return end
-    local current = ai.room.logic:getCurrentEvent()
-    local event = current and current:findParent(GameEvent.Pindian, true)
-    if not event then return end
-    local pd, ids = event.data, ai:getEnabledCards()
-    local id
-    if pd.from == ai.player then
-      id = pindianCard(ai, original, variant, pd.tos[1], ids)
-    else
-      id = Requests.bestCard(ids, function(cardId)
-        local number = Fk:getCardById(cardId).number
-        local value = ai:isEnemy(pd.from) and 2 * Income.unknown(ai, ai.player) or 0
-        return number / 13 * value - Cost.value(ai, cardId)
-      end)
-    end
-    if id then
-      ai:selectCard(id, true)
-      return Requests.reply(ai)
-    end
   elseif key == "#qiao_cihuang-use" or key == "#qiao_cihuang-use-variant" then
     local player, options = ai.player, {}
     for _, name in ipairs(extra.choices or {}) do

@@ -17,6 +17,7 @@ local Quan = require "packages.qiao.pkg.qiao_generals.util.quan_common"
 local Selection = require "packages.qiao.pkg.qiao_mode.rules.trigger_selection"
 local Triggers = require "packages.qiao.pkg.qiao_mode.ai.trigger_policies"
 local Requests = require "packages.qiao.pkg.qiao_mode.ai.requests"
+local EffectChoice = require "packages.qiao.pkg.qiao_mode.ai.effect_choice"
 local Play = require "packages.qiao.pkg.qiao_mode.ai.play_policies"
 local SkillEffects = require "packages.qiao.pkg.qiao_mode.ai.skill_effects"
 local Judgment = require "packages.qiao.pkg.qiao_mode.ai.judgment"
@@ -38,6 +39,7 @@ local ArraySummon = require "packages.qiao.pkg.qiao_mode.ai.array_summon"
 local SameName = require "packages.qiao.pkg.qiao_mode.rules.same_name_skills"
 local LimitedPlay = require "packages.qiao.pkg.qiao_mode.ai.limited_play"
 local LimitedTrigger = require "packages.qiao.pkg.qiao_mode.ai.limited_trigger"
+local RoundSkills = require "packages.qiao.pkg.qiao_mode.ai.round_skills"
 local SpPlay = require "packages.qiao.pkg.qiao_mode.ai.sp_play"
 local SpRequests = require "packages.qiao.pkg.qiao_mode.ai.sp_requests"
 local SpTriggers = require "packages.qiao.pkg.qiao_mode.ai.sp_triggers"
@@ -45,6 +47,9 @@ local AttackProtection = require "packages.qiao.pkg.qiao_mode.ai.attack_protecti
 local Fudi = require "packages.qiao.pkg.qiao_generals.skills.skill_qun023_2"
 
 local Adaptation = require "packages.qiao.pkg.qiao_mode.ai.adaptation"
+
+local Delayed = require "packages.qiao.pkg.qiao_mode.ai.delayed_tricks"
+local Pindian = require "packages.qiao.pkg.qiao_mode.ai.pindian"
 
 local M = {}
 
@@ -114,6 +119,7 @@ function M.invoke(ai, data)
   local flag = LordFlags.invoke(ai, key, M.promptTarget(ai, fields, 3))
   if flag ~= nil then return flag end
   if key == "#qiao__skill_shu019_2-invoke" then return Qianxi.invoke(ai) end
+  if key == "#qiao-jinchong-view" then return true end
   if key == "#qiao__skill_wei002_1-invoke" then
     local source = M.promptTarget(ai, fields, 2)
     if not source then return false end
@@ -130,10 +136,13 @@ function M.invoke(ai, data)
       and target:getMark("@@command5_effect-turn") == 0
   end
   if key == "#qiao__skill_jin021_2-invoke" then
-    return ai:isFriend(M.promptTarget(ai, fields, 3))
+    return RoundSkills.zhuizhu(ai, M.promptTarget(ai, fields, 3), tonumber(fields[4]))
   end
   if key == "#qiao__skill_jin021_2-prevent" then
     return ai:isFriend(M.promptTarget(ai, fields, 3))
+  end
+  if key == "#qiao__qun_cards_rule_luanji_draw" then
+    return EffectChoice.invoke(ai, { { kind = "draw" } })
   end
   if free[key] or key == "#qiao__zhoujun-invoke" then return true end
   if key == "#qiao__skill_jin005_2-invoke" then return Triggers.shunliuWorth(ai) end
@@ -165,10 +174,12 @@ function M.invoke(ai, data)
   local skill = type(name) == "string" and Fk.skills[name]
   local skeleton = skill and skill:getSkeleton()
   local original = skeleton and skeleton.name or name
+  if original == "qiao__skill_hanwu071_1" then return Pindian.jusang(ai) end
   if original == "qiao__zouyu_fan_skill" then return Equipment.fanInvoke(ai, Selection.currentCost(player)) end
   local frame = prompt == "" and Selection.currentCost(player)
   local hidden = skeleton and frame and frame.skill:getSkeleton() == skeleton and player:isFakeSkill(original)
   if hidden and not ReactiveReveal.canReveal(player, Fk.skills[original]) then return false end
+  if original == "qiao__skill_qunwu254_1" and key == "" then return RoundSkills.raoxi(ai) end
   local sp = SpTriggers.invoke(ai, original, key, fields)
   if sp ~= nil then return sp end
   local limited = LimitedTrigger.invoke(ai, limitedPolicyName(original), key, fields)
@@ -212,6 +223,11 @@ function M.active(ai, data)
   extra = extra or {}
   local fields = (prompt or ""):split(":")
   local key, budget = fields[1], nil
+  if key == "#askForPindian" or key == "#qiao_luyi-pindian" then
+    local reply = Pindian.reply(ai, key)
+    if reply ~= nil then return reply end
+  end
+  if key == "#qiao-jinchong-replace" then return Pindian.jinchong(ai, M.promptTarget(ai, fields, 3)) or "" end
   local sp = SpRequests.active(ai, skill, key, fields, extra, cancelable)
   if sp ~= nil then return sp end
   local limited = LimitedPlay.active(ai, skill, key, fields, extra)
@@ -227,16 +243,6 @@ function M.active(ai, data)
       local value = AttackSkills.driveTigerScore(ai, source, target)
       return value or (ai:isFriend(target) and -10 or -1)
     end)
-  end
-  if key == "#askForPindian" and (extra.reason == AttackSkills.driveTiger or extra.reason == AttackSkills.fenyue) then
-    local pindian = parentData(ai, GameEvent.Pindian)
-    if pindian and pindian.from == ai.player then
-      local id = AttackSkills.pindianCard(ai, extra.reason, pindian.tos[1], ai:getEnabledCards())
-      if id then
-        ai:selectCard(id, true)
-        return Requests.reply(ai)
-      end
-    end
   end
   if key == "#qiao__skill_shu019_2-discard" then return Qianxi.discard(ai) end
   if key == "#qiao__skill_shu019_2-target" then
@@ -482,16 +488,6 @@ function M.active(ai, data)
     if key == "#qiao__zhoujun-give" then return Equipment.give(ai, M.promptTarget(ai, fields, 3)) end
     if key == "#double_swords-invoke" then return Equipment.doubleSwords(ai, M.promptTarget(ai, fields, 2)) end
     if key == "#qiao__chixiao_sword-give" then return Equipment.chixiao(ai) end
-    if skill == "choose_cards_skill" and key == "#askForPindian" and extra.reason == "qiao__skill_wu012_1" then
-      local pindian = parentData(ai, GameEvent.Pindian)
-      if pindian and pindian.from == ai.player then
-        local cards = ai:getEnabledCards()
-        local id = Play.tianyiCard(ai, cards, true) or Play.tianyiCard(ai, cards)
-        if not id then return "" end
-        ai:selectCard(id, true)
-        return Requests.reply(ai)
-      end
-    end
     if key == "#qiao__skill_shu007_2-card" then
       local frame = Selection.currentCost(ai.player)
       local best, bestScore
@@ -594,10 +590,16 @@ function M.active(ai, data)
       if budget <= 0 then return "" end
     elseif key == "#qiao__skill_wei009_1-discard-judge" then
       local player = ai.player
-      if not table.find(player:getCardIds("j"), function(id)
-        return Board.harmfulDelay(player:getVirtualEquip(id) or Fk:getCardById(id))
-      end) then return "" end
-      budget = 2
+      budget = 0
+      for _, id in ipairs(player:getCardIds("j")) do
+        local card = player:getVirtualEquip(id) or Fk:getCardById(id)
+        if Board.harmfulDelay(card) then
+          budget = math.max(budget, 2 * Delayed.phaseWeight(ai, player))
+        elseif card.trueName == "lightning" and Delayed.hasJuxian(ai, player) then
+          budget = math.max(budget, Removal.judgeValue(ai, player, card) or 0)
+        end
+      end
+      if budget <= 0 then return "" end
     elseif key == "#qiao__skill_wei009_1-discard-discard" then
       if ai.player:getHandcardNum() - ai.player:getMaxCards() < 3 then return "" end
       return Cost.select(ai, 1, 2, function(id)
@@ -708,6 +710,10 @@ function M.play(ai, stage)
     local name = limitedPolicyName(button)
     local sp = SpPlay.play(ai, button, stage)
     if sp then return sp end
+    if name == "qiao__skill_em_wu010_3" and stage == "disrupt" then
+      local reply = Pindian.zhengjing(ai)
+      if reply then return reply end
+    end
     if LimitedPlay.playsAt(name, stage) then
       local reply = LimitedPlay.play(ai, name, stage, button)
       if reply then return reply end
@@ -752,9 +758,14 @@ function M.arrange(ai, data)
     end
     return { remaining, chosen }
   end
+  local request = ai.room.current_request
+  local name = request and request.focus_text
+  local immediateDraw = name == "qiao__foresight_skill" or name == "qiao__skill_weiwu050_2"
   if #data.names ~= 2 or data.names[1] ~= "Top" or data.names[2] ~= "Bottom"
-    or data.pattern ~= "." or data.poxi_type ~= "" or ai.room.current ~= ai.player
-    or ai.player.phase == Player.Finish or #ai.player:getCardIds("j") > 0 then return end
+    or data.pattern ~= "." or data.poxi_type ~= "" then return end
+  if not immediateDraw and (ai.room.current ~= ai.player
+    or ai.player.phase == Player.Finish or #ai.player:getCardIds("j") > 0) then return end
+  if immediateDraw and ai.player:isHandAreaSealed() then return end
   local cards = table.connect(table.unpack(data.cards))
   table.sort(cards, function(a, b)
     local va, vb = Cost.value(ai, a), Cost.value(ai, b)
@@ -764,7 +775,12 @@ function M.arrange(ai, data)
   local top, bottom = {}, {}
   local upper = math.min(data.capacities[1], #cards - data.limits[2])
   local lower = math.max(data.limits[1], #cards - data.capacities[2])
-  local topCount = math.max(lower, math.min(2, upper))
+  local preferred = 2
+  if immediateDraw then
+    local unknown = Income.unknown(ai, ai.player)
+    preferred = #table.filter(cards, function(id) return Cost.value(ai, id) >= unknown end)
+  end
+  local topCount = math.max(lower, math.min(preferred, upper))
   for _, id in ipairs(cards) do
     table.insert(#top < topCount and top or bottom, id)
   end
@@ -926,7 +942,7 @@ function M.choice(ai, data)
   if fields[1] == "#qiao__skill_shu008_1-choice" or fields[1] == "#qiao__skill_shu013_1-choice" then
     pick = Triggers.slashChoice(ai, fields, parentData(ai, GameEvent.UseCard))
   elseif fields[1] == "#qiao__skill_wu010_2-choice" then
-    pick = Triggers.yingyang(ai, parentData(ai, GameEvent.Pindian))
+    pick = Pindian.yingyang(ai, parentData(ai, GameEvent.Pindian))
   end
   if prompt == "#qiao__skill_han009_1-options" then
     local use = parentData(ai, GameEvent.UseCard)

@@ -13,11 +13,16 @@ local Personality = require "packages.qiao.pkg.qiao_mode.ai.personality"
 local Slash = require "packages.qiao.pkg.qiao_mode.ai.slash_supply"
 local Removal = require "packages.qiao.pkg.qiao_mode.ai.removal"
 local Requests = require "packages.qiao.pkg.qiao_mode.ai.requests"
+local VirtualAttack = require "packages.qiao.pkg.qiao_mode.ai.virtual_attack"
+local Transfer = require "packages.qiao.pkg.qiao_mode.ai.transfer"
+local EffectChoice = require "packages.qiao.pkg.qiao_mode.ai.effect_choice"
+local GeneralValue = require "packages.qiao.pkg.qiao_mode.ai.general_value"
 local Nu = require "packages.qiao.pkg.qiao_mode.ai.nu"
 local BuchenResponse = require "packages.qiao.pkg.qiao_mode.ai.buchen_response"
 local Commander = require "packages.qiao.pkg.qiao_mode.ai.commander"
 local LimitedTrigger = require "packages.qiao.pkg.qiao_mode.ai.limited_trigger"
 local HegemonyMarks = require "packages.qiao.pkg.qiao_mode.ai.hegemony_marks"
+local Dianhou = require "packages.qiao.pkg.qiao_mode.rules.dianhou"
 local LordFlags = require "packages.qiao.pkg.qiao_mode.ai.lord_flags"
 local AttackProtection = require "packages.qiao.pkg.qiao_mode.ai.attack_protection"
 local SpPlay = require "packages.qiao.pkg.qiao_mode.ai.sp_play"
@@ -65,7 +70,9 @@ function Robot:makeReply()
   local handler, currentSelf = room.current_request_handler, Self
   local skill = self.command == "AskForUseActiveSkill" and Fk.skills[self.data[1]]
   local extra = skill and skill._extra_data
+  local previousDianhou = Dianhou.swapRobotRequest(self.player, function() return self.handler end)
   local ok, reply, timedOut = Deadline.run(SmartAI.makeReply, self)
+  Dianhou.swapRobotRequest(self.player, previousDianhou)
   if ok and not timedOut then return reply end
 
   -- A deadline can unwind the native request setup before its cleanup.
@@ -102,8 +109,12 @@ function Robot:handlePlayCard()
       reply = Cards.recast(self, true)
     else
       if stage == "damage" then
+        local hasDianhou = self.player:getMark(Dianhou.mark) > 0
         reply = Skills.play(self, "attack_prep") or AttackProtection.prepare(self)
-          or ViewAs.fiveElements(self) or ViewAs.wine(self) or AttackProtection.multiTarget(self)
+          or (hasDianhou and (ViewAs.wine(self) or Cards.play(self, stage, nil, "qiao__analeptic")
+            or ViewAs.dianhou(self, "slash", true)))
+          or ViewAs.fiveElements(self) or (not hasDianhou and ViewAs.wine(self))
+          or AttackProtection.multiTarget(self)
       end
       reply = reply or Cards.play(self, stage) or (stage == "support" and Cards.placeBreastplate(self))
         or Skills.play(self, stage) or ViewAs.play(self, stage)
@@ -137,7 +148,10 @@ function Robot:handleAskForSkillInvoke(data)
 end
 
 function Robot:handleAskForUseActiveSkill(data)
-  local reply = Skills.active(self, data)
+  local reply = Transfer.active(self, data)
+  if reply == nil then reply = EffectChoice.targetReply(self, data) end
+  if reply == nil then reply = Skills.active(self, data) end
+  if reply == nil then reply = VirtualAttack.reply(self, data) end
   if reply ~= nil then return reply end
   return SmartAI.handleAskForUseActiveSkill(self, data)
 end
@@ -187,7 +201,7 @@ function Robot:handleAskForUseCard(data)
     return Cards.retaliate(self, Skills.retaliationTarget(self))
   end
   if data[2] == "slash" then
-    return ViewAs.fiveElements(self) or Cards.playEnemySlash(self) or ViewAs.slash(self)
+    return ViewAs.dianhou(self, "slash", true) or ViewAs.fiveElements(self) or Cards.playEnemySlash(self) or ViewAs.slash(self)
       or BuchenResponse.aocai(self) or Commander.use(self, "damage")
   end
   if data[2] == "jink" then
@@ -235,8 +249,12 @@ function Robot:handleAskForResponseCard(data)
     and data[3]:startsWith("#qiao__xuehai-ask:") then return ViewAs.cupResponse(self, data) end
   if data[2] == "slash" or data[2] == "jink" then
     local reply = ViewAs.response(self, data[2])
-    local effect = Damage.effect(self, self.player)
+    local effect = Damage.effect(self)
+    if data[2] == "slash" and effect and effect.card and effect.card.trueName == "duel"
+      and type(reply) == "table" and type(reply.card) == "number"
+      and not Damage.shouldAnswerDuel(self, effect) then return "" end
     local expected = data[2] == "slash" and "savage_assault" or "archery_attack"
+    if effect and effect.to ~= self.player then effect = nil end
     if effect and effect.card and effect.card.trueName == expected
       and Damage.acceptIncoming(self, effect, Reactions.responseCost(self, reply, data[2])) then return "" end
     return reply or BuchenResponse.aocai(self)
@@ -250,6 +268,8 @@ end
 
 function Robot:handleCustomDialog(data)
   local component = data.component
+  local replacement = GeneralValue.changeReply(self, component)
+  if replacement ~= nil then return replacement end
   local pair = SpPlay.generalPair(component)
   if pair then return pair end
   if component and component.url == "packages/qiao/pkg/qiao_mode/qml/ZhoujunValueBox.qml" then

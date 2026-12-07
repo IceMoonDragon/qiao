@@ -8,6 +8,7 @@ local Health = require "packages.qiao.pkg.qiao_mode.ai.health_value"
 local Adaptation = require "packages.qiao.pkg.qiao_mode.rules.adaptation"
 local FactionTricks = require "packages.qiao.pkg.qiao_mode.rules.faction_tricks"
 local ExtraTargets = require "packages.qiao.pkg.qiao_mode.rules.extra_targets"
+local Dianhou = require "packages.qiao.pkg.qiao_mode.rules.dianhou"
 local WonderMap = require "packages.qiao.pkg.qiao_mode.ai.wonder_map"
 local Income = require "packages.qiao.pkg.qiao_mode.ai.card_income"
 local Personality = require "packages.qiao.pkg.qiao_mode.ai.personality"
@@ -15,6 +16,8 @@ local Hidden = require "packages.qiao.pkg.qiao_mode.ai.hidden_targets"
 local Kongcheng = require "packages.qiao.pkg.qiao_generals.skills.skill_shu004_2"
 local Protection = require "packages.qiao.pkg.qiao_mode.ai.damage_protection"
 local Diplomacy = require "packages.qiao.pkg.qiao_mode.ai.diplomacy"
+
+local Delayed = require "packages.qiao.pkg.qiao_mode.ai.delayed_tricks"
 
 local M = {}
 
@@ -30,7 +33,7 @@ local enemyGroup = {
 local selfBenefit = { qiao__foresight = 100, qiao__strengthen_state = 100, qiao__peach = 95 }
 
 function M.damageOutcome(ai, card, target, use, source, bonus, nature)
-  if not ai:isEnemy(target) or Kongcheng.protectsFrom(target, card) or Protection.cardImmune(target, card) then return end
+  if not ai:isEnemy(target) or Kongcheng.protectsFrom(target, card) or Protection.cardImmune(ai, target, card) then return end
   source = source or (use and use.from) or ai.player
   if SlashDefense.armorBlocks(source, card, target, use) then return end
   local amount = Damage.cardAmount(card, use, source) + Damage.targetBonus(ai.room, use, target) + (bonus or 0)
@@ -91,7 +94,7 @@ end
 -- risk valuation combine the two outcomes with the public probability.
 local function hiddenDamage(ai, card, target, use, source, bonus, nature)
   local chance = Hidden.chance(ai, target)
-  if not chance or chance <= 0 or Kongcheng.protectsFrom(target, card) or Protection.cardImmune(target, card) then return end
+  if not chance or chance <= 0 or Kongcheng.protectsFrom(target, card) or Protection.cardImmune(ai, target, card) then return end
   source = source or (use and use.from) or ai.player
   if SlashDefense.armorBlocks(source, card, target, use) then return end
   local amount = Damage.cardAmount(card, use, source) + Damage.targetBonus(ai.room, use, target) + (bonus or 0)
@@ -172,7 +175,7 @@ function M.heartland(ai, extra)
 end
 
 function M.scoreTarget(ai, card, target, use)
-  if Protection.cardImmune(target, card) then return end
+  if Protection.cardImmune(ai, target, card) then return end
   local name = card.name
   if damage[name] or enemyGroup[name] then
     local result = M.damageOutcome(ai, card, target, use)
@@ -196,7 +199,8 @@ function M.scoreTarget(ai, card, target, use)
       if value > 0 then return ai:hostileScore(target, value) end
       return
     end
-    return ai:hostileScore(target, target:getHandcardNum() * (1 + Personality.resourcePressure(ai)))
+    local value = target:getHandcardNum() * (1 + Personality.resourcePressure(ai))
+    return ai:hostileScore(target, value * Delayed.phaseWeight(ai, target))
   elseif name == "qiao__restore_heartland" then
     if ai:isFriend(target) then
       local boosted = FactionTricks.isConfirmedKingdom(ai.player, "shu")
@@ -209,16 +213,41 @@ function M.scoreTarget(ai, card, target, use)
   end
 end
 
+function M.dianhouSlashValue(ai, card, target)
+  local player = ai.player
+  local reserveJink = ai.command == "PlayCard" and player:getMark(Dianhou.mark) == 1
+    and player.hp + player.shield <= 2 and target.hp + target.shield > 1
+    and not table.find(player:getHandlyIds(true), function(id) return Fk:getCardById(id).trueName == "jink" end)
+  if not reserveJink then return M.slashPlayValue(ai, card, target) end
+end
+
+local function dianhouSlashMatches(ai, predicate)
+  if ai.command ~= "PlayCard" or ai.player:getMark(Dianhou.mark) <= 0
+    or not table.contains(ai:getEnabledSkills(), Dianhou.skill) then return false end
+  local card = Fk:cloneCard("qiao__slash")
+  card.skillName = Dianhou.skill
+  return table.find(card:getAvailableTargets(ai.player, ai.handler.extra_data), function(target)
+    return M.dianhouSlashValue(ai, card, target) and predicate(card, target)
+  end) ~= nil
+end
+
+function M.hasDianhouSlash(ai)
+  return dianhouSlashMatches(ai, Util.TrueFunc)
+end
+
 local function analepticWorth(ai, analeptic)
   local price = Cost.value(ai, analeptic.id)
+  local function gainsEnough(card, target)
+    local before = M.attackValue(ai, card, target) or 0
+    local after = M.attackValue(ai, card, target, nil, nil, 1)
+    return after and after - before >= price
+  end
   return table.find(ai:getEnabledCards("slash"), function(id)
     local card = Fk:getCardById(id)
     return table.find(card:getAvailableTargets(ai.player, ai.handler.extra_data), function(target)
-      local before = M.attackValue(ai, card, target) or 0
-      local after = M.attackValue(ai, card, target, nil, nil, 1)
-      return after and after - before >= price
+      return gainsEnough(card, target)
     end) ~= nil
-  end) ~= nil
+  end) ~= nil or dianhouSlashMatches(ai, gainsEnough)
 end
 
 local function fireSuits(ai, card)
@@ -519,13 +548,13 @@ function M.groupOutcome(ai, card)
   return Damage.group(ai, card, targets)
 end
 
-function M.selectCollateral(ai)
+function M.selectCollateral(ai, card)
   -- Both the weapon holder and any victim must be enemies. Retry another
   -- legal holder when its only secondary targets are friendly or unknown.
   local rejected = {}
   while true do
     local holder = M.bestTarget(ai, function(target)
-      if not rejected[target] then
+      if not rejected[target] and not Protection.youyouCancels(ai, target, card) then
         return ai:hostileScore(target, #target:getEquipments(Card.SubtypeWeapon))
       end
     end)
@@ -555,21 +584,25 @@ local function playSelected(ai, card)
   elseif name == "qiao__god_salvation" then
     local balance = 0
     for _, target in ipairs(card:getAvailableTargets(ai.player, ai.handler.extra_data)) do
-      local recovery = Health.recovery(ai, target, 1)
-      balance = balance + (ai:isFriend(target) and recovery or -recovery)
+      if Protection.youyouCancels(ai, target, card) then
+        balance = balance + Diplomacy.sideValue(ai, target) * Income.drawValue(ai, target, 1)
+      else
+        local recovery = Health.recovery(ai, target, 1)
+        balance = balance + (ai:isFriend(target) and recovery or -recovery)
+      end
     end
     if balance > 0 and ai:okButtonEnabled() then return physicalReply(ai) end
   elseif name == "qiao__restore_heartland" or name == "qiao__iron_chain" then
     return selectTargets(ai, function(target) return M.scoreTarget(ai, card, target) end, true)
   elseif name == "qiao__befriend_attacking" then
     return selectTargets(ai, function(target)
-      if not ai:isEnemy(target) then return end
+      if not ai:isEnemy(target) or Protection.youyouCancels(ai, target, card) then return end
       local cooperation = ai:attitude(target) > 0 and Diplomacy.supportWeight(ai, target, true) or 0
       local value = Income.drawValue(ai, ai.player, 3) - (1 - cooperation) * Income.drawValue(ai, target, 1)
       if value > 0 then return value end
     end)
   elseif name == "qiao__collateral" then
-    return M.selectCollateral(ai)
+    return M.selectCollateral(ai, card)
   end
 end
 
@@ -629,11 +662,11 @@ function M.matchesCuipo(ai, card, index)
     or (card.name == "qiao__iron_chain" and ai.player.chained)
 end
 
-function M.play(ai, stage, cuipoIndex)
+function M.play(ai, stage, cuipoIndex, onlyName)
   local candidates = {}
   for _, id in ipairs(ai:getEnabledCards()) do
     local card = Fk:getCardById(id)
-    local value = M.priority(ai, card)
+    local value = (not onlyName or card.name == onlyName) and M.priority(ai, card)
     if value and (not stage or stageOf(card) == stage) and (not cuipoIndex or M.matchesCuipo(ai, card, cuipoIndex)) then
       local slash = ai.command == "PlayCard" and card.trueName == "slash" and slashAdaptation(ai, card) or nil
       table.insert(candidates, { card = card, value = value, keep = Cost.value(ai, id), slash = slash })
