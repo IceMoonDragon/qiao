@@ -201,6 +201,7 @@ function Robot:handleAskForUseCard(data)
     return Cards.retaliate(self, Skills.retaliationTarget(self))
   end
   if data[2] == "slash" then
+    if data[1] == "qiao__skill_shuhan077_1" then return ViewAs.juyi(self) or "" end
     return ViewAs.dianhou(self, "slash", true) or ViewAs.fiveElements(self) or Cards.playEnemySlash(self) or ViewAs.slash(self)
       or BuchenResponse.aocai(self) or Commander.use(self, "damage")
   end
@@ -213,14 +214,14 @@ function Robot:handleAskForUseCard(data)
     if reply then return reply end
     if effect and effect.card and effect.card.trueName == "slash" then
       local outcome = Damage.incoming(self, effect, self.player)
-      return Commander.use(self, nil, -outcome.balance)
+      return Commander.use(self, nil, -Damage.positionValue(self, outcome))
     end
     return ""
   end
   if data[2] == "nullification" then
-    local reply, threat = ViewAs.nullification(self, Damage.effect(self))
+    local reply, threat, national = ViewAs.nullification(self, Damage.effect(self))
     if reply ~= "" then return reply end
-    return threat and Commander.use(self, nil, threat) or ""
+    return threat and Commander.use(self, nil, threat, nil, national) or ""
   end
   if data[2] == "peach" or data[2] == "peach,analeptic" then
     local reply, selfRescue = ViewAs.rescue(self, data)
@@ -242,7 +243,7 @@ function Robot:handleAskForResponseCard(data)
     local target = self.room:getPlayerById(tonumber(helper))
     if not self:isFriend(target) then return "" end
     local effect = Damage.effect(self, target)
-    if effect and Damage.incoming(self, effect, target).balance >= 0 then return "" end
+    if effect and Damage.positionValue(self, (Damage.incoming(self, effect, target))) >= 0 then return "" end
     return ViewAs.response(self, "jink") or ""
   end
   if data[1] == "qiao__xuehai_mowangzun_skill" and data[3]
@@ -355,12 +356,12 @@ function M.install(room)
     player.ai = Robot:new(player)
     player.ai.room = room
   end
-  Personality.assign(room)
+  local rollNamePrefix = Personality.assign(room)
   local names = {}
   for _, player in ipairs(room.players) do
     -- A seat's owner determines its name, even if someone else controls it later.
     if player._splayer:getState() == fk.Player_Robot then
-      names[tostring(player.id)] = Personality.robotName(player.ai.personalityAxes)
+      names[tostring(player.id)] = Personality.robotName(player.ai.personalityAxes, rollNamePrefix)
     end
   end
   room:setBanner(Personality.nameBanner, names)
