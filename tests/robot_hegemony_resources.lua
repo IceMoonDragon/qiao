@@ -60,8 +60,28 @@ function Testqiao_robot_hegemony_resources:testVanguardAndWildChoosePresentHidde
   end)
 end
 
+function Testqiao_robot_hegemony_resources:testMarkersSpendOnlyWhenDrawExceedsKeepValue()
+  scenario(function(room, player)
+    room:setPlayerProperty(player, "hp", player.maxHp)
+    give(room, player, "qiao__jink")
+    give(room, player, "qiao__nullification")
+    for _, mark in ipairs({ "vanguard", "companion", "yinyangfish", "wild" }) do Heg.addHegMark(player, mark) end
+    player.ai.personalityAxes = { tactics = 1, strategy = 1 }
+    lu.assertTrue(type(Request:new(player, "PlayCard"):getResult(player)) ~= "table")
+    lu.assertEquals(player:getMark("@!!vanguard"), 1)
+    player.ai.personalityAxes = { tactics = -1, strategy = -1 }
+    play(room, player, "vanguard_skill&")
+    lu.assertEquals(player:getHandcardNum(), 4)
+    lu.assertEquals(player:getMark("@!!vanguard"), 0)
+    lu.assertEquals(player:getMark("@!!companion"), 1)
+    lu.assertEquals(player:getMark("@!!wild"), 1)
+  end)
+end
+
 function Testqiao_robot_hegemony_resources:testCompanionDrawAndFishDrawThroughPlayCard()
   scenario(function(room, player)
+    local draws = { room:printCard("qiao__jink", Card.Heart, 2).id, room:printCard("qiao__jink", Card.Heart, 3).id }
+    room:moveCards { ids = draws, toArea = Card.DrawPile, drawPilePosition = 1, moveReason = fk.ReasonPut }
     Heg.addHegMark(player, "companion")
     play(room, player, "companion_skill&", "draw2")
     lu.assertEquals(player:getMark("@!!companion"), 0)
@@ -265,7 +285,7 @@ function Testqiao_robot_hegemony_resources:testTianbingIsUsedAndRespondsFromTheA
     lu.assertEquals(response.card.name, "qiao__thunder__slash")
     room:responseCard(response)
     lu.assertEquals(Qun.count(lord), 0)
-  end, { "qun", "qun", "wei", "wu", "wu", "jin", "han", "shu" })
+  end, { "qun", "qun", "wei", "qun", "qun", "qun", "qun", "qun" })
 end
 
 function Testqiao_robot_hegemony_resources:testBafangUsesMarkedCardsToDrawForChainedAllies()

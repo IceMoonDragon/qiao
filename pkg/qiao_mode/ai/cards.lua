@@ -9,6 +9,7 @@ local Adaptation = require "packages.qiao.pkg.qiao_mode.rules.adaptation"
 local FactionTricks = require "packages.qiao.pkg.qiao_mode.rules.faction_tricks"
 local ExtraTargets = require "packages.qiao.pkg.qiao_mode.rules.extra_targets"
 local Dianhou = require "packages.qiao.pkg.qiao_mode.rules.dianhou"
+local MarkerValue = require "packages.qiao.pkg.qiao_mode.ai.marker_value"
 local WonderMap = require "packages.qiao.pkg.qiao_mode.ai.wonder_map"
 local Income = require "packages.qiao.pkg.qiao_mode.ai.card_income"
 local Personality = require "packages.qiao.pkg.qiao_mode.ai.personality"
@@ -89,12 +90,13 @@ function M.damageOutcome(ai, card, target, use, source, bonus, nature)
   return result
 end
 
--- A hidden target cannot use the confirmed-enemy path. Evaluate the real
--- damage once as a hostile hit and once as friendly fire, then let the common
--- risk valuation combine the two outcomes with the public probability.
+-- Evaluate hidden targets as hostile and friendly outcomes. A non-neutral
+-- human stance uses only the outcome on its side and a neutral alternative.
 local function hiddenDamage(ai, card, target, use, source, bonus, nature)
   local chance = Hidden.chance(ai, target)
-  if not chance or chance <= 0 or Kongcheng.protectsFrom(target, card) or Protection.cardImmune(ai, target, card) then return end
+  local attitude = Hidden.humanAttackAttitude(ai, target)
+  if attitude == 0 or (attitude == nil and (not chance or chance <= 0))
+    or Kongcheng.protectsFrom(target, card) or Protection.cardImmune(ai, target, card) then return end
   source = source or (use and use.from) or ai.player
   if SlashDefense.armorBlocks(source, card, target, use) then return end
   local amount = Damage.cardAmount(card, use, source) + Damage.targetBonus(ai.room, use, target) + (bonus or 0)
@@ -107,20 +109,27 @@ local function hiddenDamage(ai, card, target, use, source, bonus, nature)
   end
   local hostile = assess("enemy")
   if not Damage.worth(hostile) then return end
-  local friendly = assess("friend")
+  local friendly = (attitude == nil or attitude > 0) and assess("friend")
   -- A lethal mistake carries the real dying penalty. The hard veto in
   -- Damage.value is for confirmed friendly fire, not a probability outcome.
-  return chance, Damage.value(hostile), friendly.balance
+  return hostile, friendly and friendly.balance or 0, chance, attitude
 end
 
 local function hiddenScore(ai, card, target, use, source, bonus, nature, lowHp)
-  local chance, gain, loss = hiddenDamage(ai, card, target, use, source, bonus, nature)
-  if not chance then return end
+  local hostile, loss, chance, attitude = hiddenDamage(ai, card, target, use, source, bonus, nature)
+  if not hostile then return end
+  local presumed = attitude and attitude < 0
+  local gain = Damage.value(hostile)
   if lowHp then
     local extra = 0.25 * math.max(0, 5 - target.hp)
-    gain, loss = gain + extra, loss - extra
+    if presumed then
+      gain = Damage.positionValue(ai, hostile, target, extra, target)
+        + Diplomacy.humanPreference(ai, target, false)
+    else
+      gain, loss = gain + extra, loss - extra
+    end
   end
-  local score = Personality.binaryValue(ai, chance, gain, loss)
+  local score = Hidden.attackValue(ai, chance, gain, loss, attitude)
   if card.trueName == "slash" then
     source = source or (use and use.from) or ai.player
     score = score * SlashDefense.hitChance(source, card, target, use)
@@ -128,9 +137,8 @@ local function hiddenScore(ai, card, target, use, source, bonus, nature, lowHp)
   if score > 0.01 then return score end
 end
 
--- Probability only fills the gap left by a board without a worthwhile
--- confirmed target. Existing enemy ranking and friendly protection stay in
--- charge whenever a real enemy can be attacked.
+-- Uncertain targets normally fill the gap when there is no confirmed
+-- target. Presumed hostile humans may compete directly with confirmed enemies.
 local function hasConfirmedTarget(ai, card, use, bonus, nature)
   local extra = ai.handler and ai.handler.extra_data
   for _, other in ipairs(card:getAvailableTargets(ai.player, extra)) do
@@ -146,7 +154,7 @@ function M.attackValue(ai, card, target, use, source, bonus)
   source = source or (use and use.from) or ai.player
   local result = M.damageOutcome(ai, card, target, use, source, bonus)
   if result and Damage.worth(result) then
-    return SlashDefense.expectedDamage(ai, Damage.value(result), source, card, target, use)
+    return SlashDefense.expectedDamage(ai, Damage.positionValue(ai, result), source, card, target, use)
   end
   if damage[card.name] then
     return hiddenScore(ai, card, target, use, source, bonus, nil, false)
@@ -181,13 +189,15 @@ function M.scoreTarget(ai, card, target, use)
     local result = M.damageOutcome(ai, card, target, use)
     if result and Damage.worth(result) then
       local source = (use and use.from) or ai.player
-      local score = Damage.value(result) + 0.25 * math.max(0, 5 - target.hp)
-      return ai:hostileScore(target, SlashDefense.expectedDamage(ai, score, source, card, target, use))
+      local score = Damage.positionValue(ai, result, target, 0.25 * math.max(0, 5 - target.hp))
+      return SlashDefense.expectedDamage(ai, score, source, card, target, use)
+        + Diplomacy.humanPreference(ai, target, false)
     end
     -- Area cards still use their group outcome. A hidden player only becomes a
     -- candidate for a direct damage card, and only when no confirmed enemy can
     -- be attacked.
-    if damage[name] and not ai:isFriend(target) and not ai:isEnemy(target) and not hasConfirmedTarget(ai, card, use) then
+    if damage[name] and not ai:isFriend(target) and not ai:isEnemy(target)
+      and ((Hidden.humanAttackAttitude(ai, target) or 0) < 0 or not hasConfirmedTarget(ai, card, use)) then
       return hiddenScore(ai, card, target, use, nil, nil, nil, true)
     end
   elseif Removal.isCard(card) then
@@ -199,7 +209,7 @@ function M.scoreTarget(ai, card, target, use)
       if value > 0 then return ai:hostileScore(target, value) end
       return
     end
-    local value = target:getHandcardNum() * (1 + Personality.resourcePressure(ai))
+    local value = Diplomacy.pointsPerCard * target:getHandcardNum() * (1 + Personality.resourcePressure(ai))
     return ai:hostileScore(target, value * Delayed.phaseWeight(ai, target))
   elseif name == "qiao__restore_heartland" then
     if ai:isFriend(target) then
@@ -214,11 +224,10 @@ function M.scoreTarget(ai, card, target, use)
 end
 
 function M.dianhouSlashValue(ai, card, target)
-  local player = ai.player
-  local reserveJink = ai.command == "PlayCard" and player:getMark(Dianhou.mark) == 1
-    and player.hp + player.shield <= 2 and target.hp + target.shield > 1
-    and not table.find(player:getHandlyIds(true), function(id) return Fk:getCardById(id).trueName == "jink" end)
-  if not reserveJink then return M.slashPlayValue(ai, card, target) end
+  local gross = M.slashPlayValue(ai, card, target)
+  if not gross then return end
+  local net = gross - MarkerValue.dianhou(ai.room, ai.player)
+  if net > 0 then return net end
 end
 
 local function dianhouSlashMatches(ai, predicate)
@@ -227,20 +236,24 @@ local function dianhouSlashMatches(ai, predicate)
   local card = Fk:cloneCard("qiao__slash")
   card.skillName = Dianhou.skill
   return table.find(card:getAvailableTargets(ai.player, ai.handler.extra_data), function(target)
-    return M.dianhouSlashValue(ai, card, target) and predicate(card, target)
+    return predicate(card, target)
   end) ~= nil
 end
 
 function M.hasDianhouSlash(ai)
-  return dianhouSlashMatches(ai, Util.TrueFunc)
+  return dianhouSlashMatches(ai, function(card, target)
+    local boosted = M.attackValue(ai, card, target, nil, nil, 1)
+    return boosted and boosted > MarkerValue.dianhou(ai.room, ai.player)
+  end)
 end
 
 local function analepticWorth(ai, analeptic)
   local price = Cost.value(ai, analeptic.id)
   local function gainsEnough(card, target)
-    local before = M.attackValue(ai, card, target) or 0
+    local cost = card.skillName == Dianhou.skill and MarkerValue.dianhou(ai.room, ai.player) or 0
+    local before = math.max(0, (M.attackValue(ai, card, target) or 0) - cost)
     local after = M.attackValue(ai, card, target, nil, nil, 1)
-    return after and after - before >= price
+    return after and after - cost - before >= price
   end
   return table.find(ai:getEnabledCards("slash"), function(id)
     local card = Fk:getCardById(id)
@@ -359,7 +372,10 @@ local function selectTargets(ai, score, extend)
 end
 
 local function hurt(ai, card, score)
-  score = score or function(target) return M.scoreTarget(ai, card, target) end
+  score = score or function(target)
+    local value = M.scoreTarget(ai, card, target)
+    if value and value > 0 then return value end
+  end
   local fixed = card:getFixedTargets(ai.player, ai.handler.extra_data)
   if fixed then
     if #fixed > 0 and table.every(fixed, function(p) return score(p) ~= nil end) then
@@ -411,22 +427,25 @@ local function scoreSlash(ai, card, plan, target, needsSupport)
   if not result then
     -- Hidden targets use the same card value and hit estimate. A support-added
     -- target is still only worth it when the risk-adjusted score is positive.
-    if not ai:isFriend(target) and not ai:isEnemy(target) and not hasConfirmedTarget(ai, card, nil, plan.damage, nature) then
+    if not ai:isFriend(target) and not ai:isEnemy(target)
+      and ((Hidden.humanAttackAttitude(ai, target) or 0) < 0 or not hasConfirmedTarget(ai, card, nil, plan.damage, nature)) then
       return hiddenScore(ai, card, target, nil, ai.player, plan.damage, nature, true)
     end
     return
   end
-  local value = Damage.worth(result) and Damage.value(result) or 0
-  if nature == fk.IceDamage then value = math.max(value, Removal.iceValue(ai, target) or 0) end
-  if value <= 0 then return end
-  local score = value + 0.25 * math.max(0, 5 - target.hp)
+  local priority = 0.25 * math.max(0, 5 - target.hp)
+  local score = Damage.worth(result) and Damage.positionValue(ai, result, target, priority) or 0
+  if nature == fk.IceDamage then
+    local removal = Removal.iceValue(ai, target)
+    if removal then score = math.max(score, Diplomacy.actionScore(ai, { [target] = -removal - priority }, 0)) end
+  end
+  if score <= 0 then return end
+  local humanBias = Diplomacy.humanPreference(ai, target, false)
   if needsSupport then
     local chance = SlashDefense.hitChance(ai.player, card, target, plan.response)
-    local pressure = ai:hostileScore(target, 0)
-    if pressure then return Personality.binaryValue(ai, 0.35 * chance, score) + 0.35 * pressure end
-    return
+    return Personality.binaryValue(ai, 0.35 * chance, score) + 0.35 * humanBias
   end
-  return ai:hostileScore(target, SlashDefense.expectedDamage(ai, score, ai.player, card, target, plan.response))
+  return SlashDefense.expectedDamage(ai, score, ai.player, card, target, plan.response) + humanBias
 end
 
 local function extraSlashValue(ai, card, plan, targets)
@@ -457,6 +476,16 @@ function M.slashPlayValue(ai, card, target)
   if base then return base + plan.gain + extraSlashValue(ai, card, plan, { target }) end
 end
 
+local function attackCost(ai, card)
+  local total = 0
+  for _, id in ipairs(Card:getIdList(card)) do
+    if ai.room:getCardOwner(id) == ai.player then
+      total = total + math.max(0, math.min(Diplomacy.pointsPerCard, Cost.value(ai, id, card.trueName)))
+    end
+  end
+  return total
+end
+
 local function playBestSlash(ai, candidates)
   local best, bestScore
   local ordinary = table.find(candidates, function(candidate)
@@ -480,7 +509,8 @@ local function playBestSlash(ai, candidates)
         local value = plan.gain + extraSlashValue(ai, card, plan, selected)
         if plan.free and allowance and allowance < math.huge then value = value + Health.damage(ai, 0.5) end
         for _, target in ipairs(selected) do value = value + scoreSlash(ai, card, plan, target) end
-        if not bestScore or value > bestScore then best, bestScore = reply, value end
+        value = value - attackCost(ai, card)
+        if value > 0 and (not bestScore or value > bestScore) then best, bestScore = reply, value end
       end
       ai:unSelectAllTargets()
       ai:selectCard(card.id, false)
@@ -498,7 +528,52 @@ function M.bestPhysicalSlashValue(ai)
   return value
 end
 
+local function collateralRefusalCost(ai)
+  local effect = Damage.effect(ai, ai.player)
+  if not effect or effect.card.name ~= "qiao__collateral" or not effect.from:isAlive() then return end
+  local cheapest = math.huge
+  for _, id in ipairs(ai.player:getEquipments(Card.SubtypeWeapon)) do
+    local card = Fk:getCardById(id, true)
+    local gift = Income.received(ai, effect.from, Cost.gainValue(ai, effect.from, card), 1)
+    local loss = -Diplomacy.actionScore(ai, { [effect.from] = gift }, -Cost.value(ai, id))
+    cheapest = math.min(cheapest, loss)
+  end
+  return cheapest < math.huge and cheapest or 0
+end
+
+function M.juyiSlashValue(ai, card, target)
+  local player = ai.player
+  local gain = 0
+  if not Kongcheng.protectsFrom(target, card) and not Protection.cardImmune(ai, target, card)
+    and not SlashDefense.armorBlocks(player, card, target) then
+    local damage = Damage.assess(ai, target, Damage.cardAmount(card, nil, player), Damage.cardNature(card), {
+      source = player, card = card, ignoreTargetArmor = SlashDefense.ignoresArmor(player, card),
+    })
+    gain = SlashDefense.expectedDamage(ai, Damage.positionValue(ai, damage), player, card, target)
+  end
+  local cost = card.skillName == Dianhou.skill and MarkerValue.dianhou(ai.room, player) or 0
+  for _, id in ipairs(Card:getIdList(card)) do cost = cost + Cost.value(ai, id, "slash") end
+  return gain - cost
+end
+
+function M.playJuyiSlash(ai, target, minimum)
+  local best, value = nil, minimum
+  for _, id in ipairs(ai:getEnabledCards("slash")) do
+    local card = Fk:getCardById(id)
+    ai:selectCard(id, true)
+    local score = table.contains(ai:getEnabledTargets(), target) and M.juyiSlashValue(ai, card, target)
+    if score and score > value then
+      ai:selectTarget(target, true)
+      if not ai:getSelectedSkill() and ai:okButtonEnabled() then best, value = physicalReply(ai), score end
+    end
+    ai:unSelectAllTargets()
+    ai:selectCard(id, false)
+  end
+  return best, value
+end
+
 function M.playEnemySlash(ai)
+  local refusal = collateralRefusalCost(ai)
   local ids = ai:getEnabledCards("slash")
   table.sort(ids, function(a, b)
     local va, vb = Cost.value(ai, a), Cost.value(ai, b)
@@ -507,7 +582,13 @@ function M.playEnemySlash(ai)
   for _, id in ipairs(ids) do
     local card = Fk:getCardById(id)
     ai:selectCard(id, true)
-    local reply = hurt(ai, card)
+    local reply = hurt(ai, card, refusal and function(target)
+      local value = M.scoreTarget(ai, card, target)
+      if value then
+        local net = value + refusal - attackCost(ai, card)
+        if net > 0 then return net end
+      end
+    end)
     if reply then return reply end
     ai:selectCard(id, false)
   end
@@ -530,13 +611,18 @@ function M.retaliate(ai, target)
   end
 end
 
-function M.respond(ai, pattern)
+function M.respond(ai, pattern, budget, price)
   local enabled = ai:getEnabledCards(pattern)
+  local costs = {}
+  for _, id in ipairs(enabled) do
+    costs[id] = price and price(id) or Cost.value(ai, id)
+  end
   table.sort(enabled, function(a, b)
-    local va, vb = Cost.value(ai, a), Cost.value(ai, b)
+    local va, vb = costs[a], costs[b]
     return va == vb and a < b or va < vb
   end)
   for _, id in ipairs(enabled) do
+    if budget and costs[id] >= budget then return end
     ai:selectCard(id, true)
     if not ai:getSelectedSkill() and ai:okButtonEnabled() then return physicalReply(ai) end
     ai:selectCard(id, false)
@@ -575,30 +661,33 @@ local function playSelected(ai, card)
   local name = card.name
   if selfBenefit[name] or name == "qiao__analeptic" or card.type == Card.TypeEquip then
     if ai:okButtonEnabled() then return physicalReply(ai) end
-  elseif damage[name] then
-    return hurt(ai, card)
-  elseif Removal.isCard(card) or enemyPhase[name] then
-    return selectTargets(ai, function(target) return M.scoreTarget(ai, card, target) end)
-  elseif enemyGroup[name] then
-    if Damage.worth(M.groupOutcome(ai, card)) and ai:okButtonEnabled() then return physicalReply(ai) end
-  elseif name == "qiao__god_salvation" then
-    local balance = 0
-    for _, target in ipairs(card:getAvailableTargets(ai.player, ai.handler.extra_data)) do
-      if Protection.youyouCancels(ai, target, card) then
-        balance = balance + Diplomacy.sideValue(ai, target) * Income.drawValue(ai, target, 1)
-      else
-        local recovery = Health.recovery(ai, target, 1)
-        balance = balance + (ai:isFriend(target) and recovery or -recovery)
-      end
+  elseif damage[name] or Removal.isCard(card) or enemyPhase[name] then
+    local price = attackCost(ai, card)
+    local function affordable(target)
+      local score = M.scoreTarget(ai, card, target)
+      if score and score > price then return score - price end
     end
-    if balance > 0 and ai:okButtonEnabled() then return physicalReply(ai) end
+    if damage[name] then return hurt(ai, card, affordable) end
+    return selectTargets(ai, affordable)
+  elseif enemyGroup[name] then
+    local outcome = M.groupOutcome(ai, card)
+    if Damage.worth(outcome) and Damage.positionValue(ai, outcome) > attackCost(ai, card)
+      and ai:okButtonEnabled() then return physicalReply(ai) end
+  elseif name == "qiao__god_salvation" then
+    local changes = {}
+    for _, target in ipairs(card:getAvailableTargets(ai.player, ai.handler.extra_data)) do
+      changes[target] = Protection.youyouCancels(ai, target, card) and Income.drawValue(ai, target, 1)
+        or Health.recovery(ai, target, 1)
+    end
+    if Diplomacy.actionScore(ai, changes, -attackCost(ai, card)) > 0
+      and ai:okButtonEnabled() then return physicalReply(ai) end
   elseif name == "qiao__restore_heartland" or name == "qiao__iron_chain" then
     return selectTargets(ai, function(target) return M.scoreTarget(ai, card, target) end, true)
   elseif name == "qiao__befriend_attacking" then
     return selectTargets(ai, function(target)
       if not ai:isEnemy(target) or Protection.youyouCancels(ai, target, card) then return end
-      local cooperation = ai:attitude(target) > 0 and Diplomacy.supportWeight(ai, target, true) or 0
-      local value = Income.drawValue(ai, ai.player, 3) - (1 - cooperation) * Income.drawValue(ai, target, 1)
+      local gains = Income.befriendChanges(ai, ai.player, { target })
+      local value = Diplomacy.actionScore(ai, gains, -attackCost(ai, card))
       if value > 0 then return value end
     end)
   elseif name == "qiao__collateral" then
