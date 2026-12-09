@@ -1,9 +1,0 @@
----
-title: AI 速度
-type: term
-id: terms/value-terms/aiSpeed
----
-
-# AI 速度
-
-外部来源副本在这一页缺少正文。待取得可核对的原条文后补录。
