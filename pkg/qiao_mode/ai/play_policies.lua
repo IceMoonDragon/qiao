@@ -26,9 +26,14 @@ function play.qiao__sihai_liuqian_skill(ai)
   local treasure = Fk:cloneCard("qiao__sihai_liuqian")
   return Request.targets(ai, function(target)
     if not ai:isEnemy(target) then return end
-    local _, gain = Removal.lootPair(ai, target, "he")
-    local cost = Cost.gainValue(ai, target, treasure) + Cost.gainValue(ai, ai.player, treasure)
-    if gain and gain > cost then return ai:hostileScore(target, gain - cost) end
+    local _, _, outcome = Removal.lootPair(ai, target, "he")
+    if not outcome then return end
+    -- The target gains the treasure while the actor loses it; keep those
+    -- opposite-side changes out of the target's card loss.
+    local enemyLoss = outcome.loss - Cost.gainValue(ai, target, treasure)
+    local ownGain = outcome.gain - Cost.gainValue(ai, ai.player, treasure)
+    local score = ai:hostileScore(target, enemyLoss) + ownGain
+    if score > 0 then return score end
   end)
 end
 
@@ -45,17 +50,17 @@ function play.qiao__wooden_ox_skill(ai)
 end
 
 function M.minsi(ai)
-  local budget = Income.unknown(ai, ai.player)
+  local drawPerMaterial = 2 * Income.unknown(ai, ai.player)
   local points = { [0] = { benefit = 0, cards = {} } }
   local enabled = ai:getEnabledCards()
   table.sort(enabled)
   for _, id in ipairs(enabled) do
-    local value, point = Cost.value(ai, id), Minsi.pointOf(id)
-    if value <= budget and point > 0 and point <= Minsi.TARGET then
+    local value, point = Cost.replacementValue(ai, id), Minsi.pointOf(id)
+    if point > 0 and point <= Minsi.TARGET then
       for sum = Minsi.TARGET, point, -1 do
         local previous = points[sum - point]
         if previous then
-          local benefit = previous.benefit + 4 - value
+          local benefit = previous.benefit + drawPerMaterial - value
           if not points[sum] or benefit > points[sum].benefit then
             local cards = table.simpleClone(previous.cards)
             table.insert(cards, id)
@@ -66,9 +71,9 @@ function M.minsi(ai)
     end
   end
   local best = points[Minsi.TARGET]
-  if not best then return "" end
+  if not best or best.benefit <= 0 then return "" end
   for _, id in ipairs(best.cards) do
-    if Cost.value(ai, id) > budget or not table.contains(ai:getEnabledCards(), id) then return "" end
+    if not table.contains(ai:getEnabledCards(), id) then return "" end
     ai:selectCard(id, true)
   end
   return Request.reply(ai)
@@ -318,14 +323,20 @@ function play.qiao__skill_jin016_2(ai)
 end
 
 function play.qiao__skill_shu010_1_recast(ai)
-  if Cost.select(ai, 1, 2, nil, "iron_chain") then return Request.reply(ai) end
+  if Cost.select(ai, 1, 2, nil, "iron_chain", Cost.replacementValue) then return Request.reply(ai) end
 end
 
 function play.qiao__skill_jin011_1(ai)
   if not Cost.discard(ai, 1, 2) then return end
   return Request.targets(ai, function(target)
-    local _, value = Removal.pick(ai, target, "he", true)
-    if value and ai:isEnemy(target) then return ai:hostileScore(target, value) end
+    if not ai:isEnemy(target) then return end
+    -- The target chooses hand (the actor obtains it) or equipment (pure
+    -- discard). Compare the two branches with only the hand branch carrying
+    -- the actor's own gain.
+    local hand = Removal.optionScore(ai, target, "h", true)
+    local equip = Removal.optionScore(ai, target, "e", false)
+    local value = hand and equip and math.min(hand, equip) or hand or equip
+    if value and value > 0 then return value end
   end)
 end
 
@@ -355,7 +366,8 @@ function M.alliance(ai, cooperation)
   -- The mode grants the public rule action as a fake skill. The upstream AI
   -- dashboard omits fake buttons, but its native handler can select it directly.
   handler:selectSkill(name, { selected = true })
-  local material, cost = Cost.cheapest(ai, function(id) return ai.room:getCardArea(id) == Card.PlayerHand end)
+  local material, cost = Cost.cheapest(ai, function(id) return ai.room:getCardArea(id) == Card.PlayerHand end,
+    nil, Cost.replacementValue)
   if material then
     ai:selectCard(material, true)
     local reply = Request.targets(ai, function(target)
