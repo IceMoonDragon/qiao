@@ -1,0 +1,339 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '27 4-16/6 * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  MIRROR_BRANCH: upstream-sync
+
+concurrency:
+  group: ${{ github.repository }}-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror upstream to mirror branch
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_changed: ${{ steps.compare.outputs.changed }}
+    env:
+      UPSTREAM_REPOSITORY: SSadamune/Free-kill-hanjin
+      UPSTREAM_BRANCH: main
+    steps:
+      - id: checkout
+        name: Checkout repository
+        uses: actions/checkout@v7
+
+      - id: fetch
+        name: Fetch upstream branch
+        run: |
+          set -euo pipefail
+
+          git remote add upstream "${GITHUB_SERVER_URL}/${UPSTREAM_REPOSITORY}.git"
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --no-tags --unshallow upstream "$UPSTREAM_BRANCH"
+          else
+            git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          fi
+
+          upstream_sha="$(git rev-parse FETCH_HEAD)"
+          echo "UPSTREAM_SHA=${upstream_sha}" >> "$GITHUB_ENV"
+
+      - id: compare
+        name: Compare mirror branch with upstream
+        run: |
+          set -euo pipefail
+
+          current_sha="$(git ls-remote origin "refs/heads/${MIRROR_BRANCH}" | awk 'NR==1{print $1}')"
+
+          if [ "$current_sha" = "$UPSTREAM_SHA" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Mirror branch '${MIRROR_BRANCH}' already points to upstream commit '${UPSTREAM_SHA}'"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Mirror branch '${MIRROR_BRANCH}' needs alignment to upstream commit '${UPSTREAM_SHA}'"
+          fi
+
+      - id: align
+        name: Align mirror branch to upstream
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+
+          git push --force origin "${UPSTREAM_SHA}:refs/heads/${MIRROR_BRANCH}"
+
+      - name: Generate summary
+        if: ${{ ! cancelled() }}
+        run: |
+          echo "### 同步镜像分支" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "*运行于：$(date -u +"%Y-%m-%d %H:%M:%S UTC")*" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ steps.checkout.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在检出当前仓库时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.fetch.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在拉取上游仓库 \`${UPSTREAM_REPOSITORY}\` 的 \`${UPSTREAM_BRANCH}\` 分支时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.compare.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在比较镜像分支 \`${MIRROR_BRANCH}\` 的最新提交与上游仓库 \`${UPSTREAM_REPOSITORY}\` 的 \`${UPSTREAM_BRANCH}\` 分支最新提交 \`${UPSTREAM_SHA}\` 是否一致时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.align.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 将镜像分支 \`${MIRROR_BRANCH}\` 同步到上游仓库 \`${UPSTREAM_REPOSITORY}\` 的 \`${UPSTREAM_BRANCH}\` 分支最新提交 \`${UPSTREAM_SHA}\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          
+          elif [ "${{ steps.compare.outputs.changed }}" = 'false' ]; then
+            echo "镜像分支 \`${MIRROR_BRANCH}\` 已与上游仓库 \`${UPSTREAM_REPOSITORY}\` 的 \`${UPSTREAM_BRANCH}\` 分支最新提交 \`${UPSTREAM_SHA}\` 同步，无需再次同步。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo ":white_check_mark: 镜像分支 \`${MIRROR_BRANCH}\` 已与上游仓库 \`${UPSTREAM_REPOSITORY}\` 的 \`${UPSTREAM_BRANCH}\` 分支最新提交 \`${UPSTREAM_SHA}\` 同步。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  merge:
+    name: Merge mirror branch into work branch
+    permissions:
+      contents: write
+      pull-requests: write
+    needs: mirror
+    if: needs.mirror.outputs.upstream_changed == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.status.outputs.status }}
+    env:
+      WORK_BRANCH: dev
+      CONFLICT_BRANCH_PREFIX: 'automation/upstream-conflict-'
+    steps:
+      - id: checkout
+        name: Checkout work branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.WORK_BRANCH }}
+          fetch-depth: 0
+
+      - id: config
+        name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - id: sha
+        name: Extract mirror commit SHA
+        run: |
+          set -euo pipefail
+
+          mirror_sha="$(git rev-parse "origin/${MIRROR_BRANCH}")"
+          short_sha="${mirror_sha:0:12}"
+          conflict_branch="${CONFLICT_BRANCH_PREFIX}${short_sha}"
+          echo "MIRROR_SHA=${mirror_sha}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${short_sha}" >> "$GITHUB_ENV"
+          echo "CONFLICT_BRANCH=${conflict_branch}" >> "$GITHUB_ENV"
+
+      - id: contains
+        name: Check whether upstream commit is merged
+        run: |
+          set -euo pipefail
+
+          if git merge-base --is-ancestor "$MIRROR_SHA" HEAD; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
+            echo "Upstream commit '${MIRROR_SHA}' is already merged into '${WORK_BRANCH}'; no action needed"
+          else
+            echo "status=changed" >> "$GITHUB_OUTPUT"
+            echo "Upstream commit '${MIRROR_SHA}' is not merged into '${WORK_BRANCH}'; merge will be attempted"
+          fi
+
+      - id: pending
+        name: Check for open conflict PR
+        if: steps.contains.outputs.status != 'unchanged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          open_pr="$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$WORK_BRANCH" \
+            --state open \
+            --limit 100 \
+            --json number,headRefName \
+            --jq "[.[] | select(.headRefName | startswith(env.CONFLICT_BRANCH_PREFIX))][0].number // empty")"
+
+          echo "pr=${open_pr}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$open_pr" ]; then
+            echo "status=conflict-pr-pending" >> "$GITHUB_OUTPUT"
+            echo "Conflict PR #${open_pr} is still open; waiting for manual resolution"
+          else
+            echo "status=merge" >> "$GITHUB_OUTPUT"
+            echo "No open conflict PR found; merge will be attempted"
+          fi
+
+      - id: attempt
+        name: Attempt merge
+        if: steps.contains.outputs.status != 'unchanged' && steps.pending.outputs.status != 'conflict-pr-pending'
+        run: |
+          set -euo pipefail
+
+          if git merge --no-ff --no-edit "$MIRROR_SHA"; then
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+            echo "Merge completed without conflicts"
+            exit 0
+          fi
+
+          if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "::error title=Unexpected merge failure,file=.github/workflows/sync-upstream.yml::Merge failed without unresolved files"
+            exit 1
+          fi
+
+          git merge --abort
+          echo "status=conflict" >> "$GITHUB_OUTPUT"
+          echo "Merge produced conflicts; manual resolution is required"
+
+      - id: status
+        name: Consolidate merge status
+        if: ${{ ! cancelled() }}
+        run: |
+          set -euo pipefail
+
+          if [ "${{ steps.contains.outputs.status }}" = "unchanged" ]; then
+            echo "status=unchanged" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.pending.outputs.status }}" = "conflict-pr-pending" ]; then
+            echo "status=conflict-pr-pending" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.attempt.outputs.status }}" = "merged" ]; then
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.attempt.outputs.status }}" = "conflict" ]; then
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=unexpected" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: push
+        name: Push clean merge to work branch
+        if: steps.status.outputs.status == 'merged'
+        run: |
+          set -euo pipefail
+          git push origin "HEAD:refs/heads/${WORK_BRANCH}"
+
+      - id: prior
+        name: Check for existing conflict PR
+        if: steps.status.outputs.status == 'conflict'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          existing_pr="$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$WORK_BRANCH" \
+            --state all \
+            --limit 100 \
+            --head "${GITHUB_REPOSITORY_OWNER}:${CONFLICT_BRANCH}" \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          echo "pr=${existing_pr}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$existing_pr" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Conflict PR #${existing_pr} already records upstream snapshot '${MIRROR_SHA}'"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No existing conflict PR found; a new conflict PR will be created"
+          fi
+
+      - id: snapshot
+        name: Push conflict snapshot branch
+        if: steps.prior.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+
+          git push origin "${MIRROR_SHA}:refs/heads/${CONFLICT_BRANCH}"
+
+      - id: create-pr
+        name: Create conflict PR
+        if: steps.prior.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          create_pr="$(gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$WORK_BRANCH" \
+            --head "$CONFLICT_BRANCH" \
+            --title "Resolve upstream sync conflict (${SHORT_SHA})" \
+            --body "This PR contains a snapshot of the upstream commit ${MIRROR_SHA} that could not be automatically merged into ${WORK_BRANCH}. Please resolve the conflicts manually.")"
+
+          echo "pr=${create_pr##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate summary
+        if: ${{ ! cancelled() }}
+        run: |
+          echo "### 合并镜像分支到工作分支" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "*运行于：$(date -u +"%Y-%m-%d %H:%M:%S UTC")*" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ steps.checkout.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在检出当前仓库的工作分支 \`${WORK_BRANCH}\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.config.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在配置 \`git\` 用户信息时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.sha.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在获取镜像分支 \`${MIRROR_BRANCH}\` 最新提交的哈希值时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.contains.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在检查当前镜像分支 \`${MIRROR_BRANCH}\` 的最新提交 \`${MIRROR_SHA}\` 是否合并到工作分支 \`${WORK_BRANCH}\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.pending.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在检查是否依旧还有未处理的由本流程生成的冲突 \`PR\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.attempt.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在尝试合并镜像分支 \`${MIRROR_BRANCH}\` 的最新提交 \`${MIRROR_SHA}\` 到工作分支 \`${WORK_BRANCH}\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.status.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在汇总执行状态时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.push.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在提交无冲突的镜像分支 \`${MIRROR_BRANCH}\` 的合并结果时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.prior.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在检查是否已为镜像分支 \`${MIRROR_BRANCH}\` 的最新提交 \`${MIRROR_SHA}\` 创建过由本流程生成的 \`PR\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.snapshot.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在推送合并冲突分支 \`${CONFLICT_BRANCH}\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.create-pr.conclusion }}" = 'failure' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 在创建合并冲突的 \`PR\` 时失败！" >> "$GITHUB_STEP_SUMMARY"
+          
+          elif [ "${{ steps.status.outputs.status }}" = 'unchanged' ]; then
+            echo "上游（镜像分支）的最新提交 \`${MIRROR_SHA}\` 已经存在于工作分支 \`${WORK_BRANCH}\` 中，无需再次合并。" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.status.outputs.status }}" = 'conflict-pr-pending' ]; then
+            echo "> [!WARNING]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 当前存在未处理的由本流程生成的冲突 \`PR\`，请优先解决：#${{ steps.pending.outputs.pr }}。" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.status.outputs.status }}" = 'merged' ]; then
+            echo ":white_check_mark: 上游（镜像分支）的最新提交 \`${MIRROR_SHA}\` 已合并到工作分支 \`${WORK_BRANCH}\`。" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.status.outputs.status }}" = 'unexpected' ]; then
+            echo "> [!CAUTION]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 合并状态异常，请检查工作流日志！" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "${{ steps.prior.outputs.exists }}" = 'true' ]; then
+            echo "已为上游（镜像分支） \`${MIRROR_BRANCH}\` 的最新提交 \`${MIRROR_SHA}\` 创建过由本流程生成的冲突 \`PR\` #${{ steps.prior.outputs.pr }}，且该 \`PR\` 已关闭。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "> [!IMPORTANT]" >> "$GITHUB_STEP_SUMMARY"
+            echo "> 已为冲突创建冲突解决 \`PR\` #${{ steps.create-pr.outputs.pr }}，请尽快处理。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish:
+    name: Publish after automatic merge
+    permissions:
+      contents: write
+    needs: merge
+    if: needs.merge.outputs.status == 'merged'
+    uses: $/.github/workflows/extract-to-default.yml
