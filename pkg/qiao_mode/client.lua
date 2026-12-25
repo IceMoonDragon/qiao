@@ -77,6 +77,16 @@ local QiaoActiveSkill = ReqActiveSkill:subclass("QiaoActiveSkill")
 local ResponseCard = require "packages.qiao.pkg.qiao_mode.response_card"
 local QiaoResponseCard = ResponseCard:subclass(ReqResponseCard.name)
 
+-- 取消转化后，selectSkill 会重新展开木牛等牌堆。由 UpdateRequestUI 统一发送
+-- 这批变化，避免原生响应处理器提前再发一次，导致同一实体牌留下第二个界面项。
+local function cancelCardRequest(self)
+  if not self.skill_name then return ReqResponseCard.doCancelButton(self) end
+  self:selectSkill(self.skill_name, { selected = false })
+end
+
+QiaoUseCard.doCancelButton = cancelCardRequest
+QiaoResponseCard.doCancelButton = cancelCardRequest
+
 function QiaoPlayCard:targetValidity(pid)
   return checkCommanderCost(self, ReqPlayCard.targetValidity, function() return ReqPlayCard.targetValidity(self, pid) end)
 end
@@ -602,18 +612,21 @@ function QiaoClient:showSelectionSeats()
 end
 
 --- 战绩与原生总结按座次对齐，包含已死亡的角色。
-function QiaoClient:gameOverFactions()
-  local factions = {}
+function QiaoClient:gameOverSeats()
+  local seats, robotNames = {}, self:robotNames()
   for _, player in ipairs(self.players) do
     if player.seat > 0 then
       local kingdom = Heg.getKingdom(player)
       if player.kingdom == "wild" and not table.contains(Heg.wildKingdoms, kingdom) then
         kingdom = "qiao_game_over_wild"
       end
-      factions[tostring(player.seat)] = kingdom ~= "" and kingdom or "unknown"
+      seats[tostring(player.seat)] = {
+        kingdom = kingdom ~= "" and kingdom or "unknown",
+        robotName = robotNames[tostring(player.id)],
+      }
     end
   end
-  return factions
+  return seats
 end
 
 function QiaoClient:guestIllustrationsEnabled()
@@ -893,7 +906,8 @@ end
 local getGeneralData = LtkUI.getGeneralData
 function LtkUI:getGeneralData(name)
   local data = getGeneralData(self, name)
-  if type(name) == "string" and name:match("^qiao_guest__[%w_]+$") and not Fk.generals[name] then
+  if type(name) == "string" and not Fk.generals[name] and
+      (name:match("^qiao_guest__[%w_]+$") or GeneralMetadata.isStandaloneAvatar(name)) then
     data.extension = "qiao"
   end
   return data
