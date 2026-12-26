@@ -10,7 +10,7 @@ on:
 permissions: {}
 
 env:
-  DEFAULT_BRANCH: main
+  DEFAULT_BRANCH: master
   WORK_BRANCH: dev
   EXPORT_PATHS: |
     /audio/**
@@ -30,7 +30,7 @@ env:
   MAPPING_PATH_START_LINE: 24
 
 concurrency:
-  group: ${{ github.repository }}-extract-to-main
+  group: ${{ github.repository }}-extract-to-default
   cancel-in-progress: false
 
 jobs:
