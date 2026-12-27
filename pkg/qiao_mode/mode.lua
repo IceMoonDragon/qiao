@@ -1,6 +1,7 @@
 local Session = require "packages.qiao.pkg.qiao_mode.rules.session"
 local AbstractRoom = require "ltk.core.room.abstract_room"
 local SlashUseTiming = require "packages.qiao.pkg.qiao_mode.rules.slash_use_timing"
+local Adaptation = require "packages.qiao.pkg.qiao_mode.rules.adaptation"
 local EquipmentExchange = require "packages.qiao.pkg.qiao_mode.rules.equipment_exchange"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
 local DebugMode = require "packages.qiao.pkg.qiao_mode.rules.debug_mode"
@@ -58,7 +59,7 @@ function M.installRules()
   Ascension.installFoundingCountries()
   FaqRules.install()
   Deferred.install()
-  SlashUseTiming.installCardChecks()
+  SlashUseTiming.installCardChecks(Adaptation.ignoreTimesCandidate)
   Junling.install()
 end
 
@@ -667,6 +668,9 @@ function M.create(base, name)
   intro._qml = { url = "packages/qiao/pkg/qiao_mode/qml/ModeIntro.qml" }
   table.insert(settings, 1, intro)
   local whitelist = { "qiao_generals", "qiao_bingqing", "qiao_buchen", "qiao_zongheng", "qiao_sp", "qiao_cards", "qiao_mode" }
+  for _, packageName in ipairs({ "qiao_miaoxian", "qiao_yinshi" }) do
+    if Fk.packages[packageName] then table.insert(whitelist, packageName) end
+  end
   return fk.CreateGameMode {
     name = name, minPlayer = locked and Locked.minPlayers or base.minPlayer,
     maxPlayer = locked and Locked.maxPlayers or base.maxPlayer,
