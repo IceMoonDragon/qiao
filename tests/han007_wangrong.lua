@@ -217,6 +217,22 @@ function Testqiao_han007:testMinsiAllowsHandAndEquipmentCards()
   lu.assertEquals(p1():usedSkillTimes(MS, Player.HistoryGame), 1)
 end
 
+function Testqiao_han007:testMinsiCountsRedirectedCardAndExcludesPreventedEquip()
+  local room = FkTest.room
+  local hand = setHand(room, p1(), { { "qiao__strengthen_state", Card.Heart, 1 } })
+  local sword = addEquip(room, p1(), "qiao__qinggang_sword", Card.Spade, 12)
+  inRoom(function() room:handleAddLoseSkills(p1(), "qiao__skill_shu007_2", nil, false, true) end)
+  runPlayPhase(room, p1(), {
+    FkTest.ReplyUseSkill(MS, {}, { hand[1], sword }),
+    FkTest.ReplyChooseCards({ sword }),
+    "",
+  })
+  lu.assertEquals(room:getCardArea(hand[1]), Card.Void)
+  lu.assertEquals(room:getCardArea(sword), Card.PlayerEquip)
+  lu.assertEquals(p1():getHandcardNum(), 2)
+  lu.assertEquals(p1():usedSkillTimes(MS, Player.HistoryGame), 1)
+end
+
 function Testqiao_han007:testMinsiDrawnHeartsDoNotCountForHandLimit()
   local room = FkTest.room
   p1().hp = 1
@@ -389,6 +405,33 @@ function Testqiao_han007:testZhuideHiddenGeneralAllowsExtraMinsiAndKeepsPhaseLim
   -- 额外发动不占用、也不增加普通敏思的出牌阶段次数。
   lu.assertEquals(p2():usedSkillTimes(MS, Player.HistoryPhase), 1)
   lu.assertEquals(p2():usedSkillTimes(MS, Player.HistoryGame), 1)
+end
+
+function Testqiao_han007:testZhuideOffersMinsiEvenWhenDrawIsPrevented()
+  local room, giver, recipient = FkTest.room, p1(), p2()
+  local heart = setHand(room, giver, { { "qiao__slash", Card.Heart, 13 } })[1]
+  setHand(room, recipient, {})
+  local blocked = false
+  local probe = fk.CreateSkill { name = "#qiao_zhuide_test_prevent_draw" }
+  probe:addEffect(fk.BeforeDrawCard, {
+    global = true,
+    can_refresh = function(self, event, target, player, data)
+      return target == recipient and player == recipient and data.skillName == ZD
+    end,
+    on_refresh = function(self, event, target, player, data)
+      blocked = true
+      data.num = 0
+    end,
+  })
+  FkTest.setNextReplies(giver, { FkTest.ReplyUseSkill(ZD_AUX, { recipient }, { heart }) })
+  FkTest.setNextReplies(recipient, { FkTest.ReplyUseSkill(MS_AUX, {}, { heart }) })
+  inRoom(function()
+    room:addSkill(probe:createSkill())
+    room:killPlayer { who = giver, extra_data = { ignorePunishment = true } }
+  end)
+  lu.assertTrue(blocked)
+  lu.assertEquals(room:getCardArea(heart), Card.DiscardPile)
+  lu.assertEquals(recipient:getHandcardNum(), 2)
 end
 
 return { name = "qiao_han007" }

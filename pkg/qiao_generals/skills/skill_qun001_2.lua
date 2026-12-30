@@ -3,9 +3,12 @@
 -- 规则基线：docs/rules/standard-generals.md 群区 QUN001、群包审阅
 -- docs/development/implementation/generals/qun-standard.md。
 -- 选择至多三名其他角色，候选彼此不为同势力（不要求与华佗不同）；随后华佗
--- 与这些角色各弃置一张牌。按实际失去的牌判定：失去黑桃牌的角色各摸一张，
+-- 弃置自己和这些角色的各一张牌。按实际失去的牌判定：失去黑桃牌的角色各摸一张，
 -- 判定在全部弃置完成后进行，因此后弃置的黑桃牌不会漏记。
 local H = require "packages.hegemony.util"
+
+local From = require "packages.qiao.pkg.qiao_generals.util.discard_from"
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 
 local skill = fk.CreateSkill {
   name = "qiao__skill_qun001_2",
@@ -25,6 +28,16 @@ local function alivePlayers()
   local room = Fk:currentRoom()
   if room == nil then return {} end
   return room:getPresentPlayers()
+end
+
+-- 〖挽危〗可替换持牌者和牌，〖天钺〗可改写去向。均按移动前的牌判断花色。
+local function lostSpade(move)
+  if not move.from or (move.to == move.from
+    and (move.toArea == Card.PlayerHand or move.toArea == Card.PlayerEquip)) then return false end
+  return table.find(move.moveInfo, function(info)
+    return (info.fromArea == Card.PlayerHand or info.fromArea == Card.PlayerEquip)
+      and info.beforeCard.suit == Card.Spade
+  end) ~= nil
 end
 
 skill:addEffect("active", {
@@ -80,34 +93,19 @@ skill:addEffect("active", {
     local draw = {}
     for _, tar in ipairs(targets) do
       if not tar.dead and not tar:isNude() then
-        local chosen = cards[1]
+        local id = cards[1]
         if tar ~= player then
-          chosen = room:askToChooseCard(player, {
-            target = tar,
-            flag = "he",
-            skill_name = skill.name,
-            prompt = "#qiao__skill_qun001_2-card::" .. tar.id,
-          })
+          id = From.choose(room, player, tar, skill.name, "#qiao__skill_qun001_2-card::" .. tar.id)
         end
-        local ids = Card:getIdList(chosen)
-        local id = ids[1]
-        -- 合法素材复核：牌仍在该角色的手牌/装备区，且未被禁止弃置。
-        if id ~= nil and #ids == 1 and table.contains(tar:getCardIds("he"), id) then
-          local card = Fk:getCardById(id)
-          if card ~= nil and not tar:prohibitDiscard(card) then
-            local isSpade = card.suit == Card.Spade
-            room:throwCard(ids, skill.name, tar, player)
-            -- 只有真实移动、确实离开该角色的牌区，才算「以此法失去」。
-            local area = room:getCardArea(id)
-            local lost = area ~= Card.PlayerHand and area ~= Card.PlayerEquip
-            if lost and isSpade and not tar.dead then
-              table.insert(draw, tar)
-            end
+        if id and table.contains(tar:getCardIds("he"), id) and not player:prohibitDiscard(id) then
+          for _, move in ipairs(Discard.discardFrom(player, tar, { id }, skill.name)) do
+            if lostSpade(move) then table.insertIfNeed(draw, move.from) end
           end
         end
       end
     end
 
+    room:sortByAction(draw)
     for _, tar in ipairs(draw) do
       if not tar.dead then
         tar:drawCards(1, skill.name)

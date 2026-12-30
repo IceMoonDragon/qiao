@@ -1,6 +1,7 @@
 -- 群势力标准包：用牌/目标技能批次的核心真实主流程测试。
 -- 覆盖：无双与短兵的响应数叠加、乱武真实用杀且包含最近目标、狂斧按本次
 -- 用牌结果结算。本文件已加入 tests/all.lua，纳入默认国战套件。
+local prohibitDiscard = __dofile("../../../tests/support/prohibit_discard.lua")
 local support = __dofile("../../../tests/support/hegemony.lua")
 local skill_test = __dofile("../../../tests/support/skill_test.lua")
 local client_room = __dofile("../../../tests/support/client_room.lua")
@@ -69,6 +70,48 @@ local function runActiveSkill(player, skillName, targetIds, subcards)
 end
 
 Testqiao_qun_cards = { setup = prepare, tearDown = teardown }
+
+-- 在相邻两次指定之间改变技能归属，观察各目标自己的响应基数。
+local function checkWushuangTargets(name, change, expected)
+  local user, a, b = p(1), p(2), p(3)
+  for _, who in ipairs({ user, a, b }) do clearCards(who) end
+  if change ~= "gain" then grant(user, WUSHUANG) end
+  local id = give(user, name)
+  local counts = {}
+  inRoom(function()
+    local r = room()
+    r.current = user
+    local trigger = r.logic.trigger
+    r.logic.trigger = function(self, event, target, data, ...)
+      if event ~= fk.TargetSpecified or data.card.id ~= id then
+        return trigger(self, event, target, data, ...)
+      end
+      if data.to == b then data:setResponseTimes(2, b) end
+      local result = trigger(self, event, target, data, ...)
+      counts[data.to.id] = data:getResponseTimes(data.to)
+      if data.firstTarget and change then
+        r:handleAddLoseSkills(user, change == "gain" and WUSHUANG or "-" .. WUSHUANG)
+      end
+      return result
+    end
+    r:useCard(UseCardData:new { from = user, tos = { a, b }, card = Fk:getCardById(id) })
+    r.logic.trigger = trigger
+  end)
+  lu.assertEquals({ counts[a.id], counts[b.id] }, expected)
+  if not change then lu.assertEquals(user:usedSkillTimes(WUSHUANG, Player.HistoryGame), 1) end
+end
+
+function Testqiao_qun_cards:testWushuangOncePerSlash()
+  checkWushuangTargets("qiao__slash", nil, { 2, 3 })
+end
+
+function Testqiao_qun_cards:testWushuangLostBetweenDuelTargets()
+  checkWushuangTargets("qiao__duel", "lose", { 2, 3 })
+end
+
+function Testqiao_qun_cards:testWushuangGainedBetweenSlashTargets()
+  checkWushuangTargets("qiao__slash", "gain", { 1, 2 })
+end
 
 -- 无双按当前响应数 +1，短兵再 +1：目标需要三张【闪】；只给两张仍会受到伤害。
 function Testqiao_qun_cards:testWushuangStacksWithDuanbing()
@@ -166,6 +209,80 @@ function Testqiao_qun_cards:testLuanwuRealSlashIncludesNearest()
   lu.assertEquals(uses, 1)
   lu.assertEquals(room():getCardArea(slash), Card.DiscardPile)
   for i = 3, 8 do lu.assertEquals(p(i).hp, p(i).maxHp - 1) end
+end
+
+function Testqiao_qun_cards:testKuangfuChecksActorAndRequiresSlash()
+  local user, owner = p(1), p(2)
+  grant(user, KUANGFU)
+  clearCards(user)
+  clearCards(owner)
+  local function equip(who, name)
+    local id = give(who, name, Card.Heart, 5)
+    inRoom(function()
+      room():moveCardTo({ id }, Card.PlayerEquip, who, fk.ReasonPut, "test", nil, true)
+    end)
+    return id
+  end
+  inRoom(function()
+    room().current = user
+    user.phase = Player.Play
+  end)
+  local mine = equip(user, "qiao__chitu")
+  prohibitDiscard(room(), user, mine)
+  local protected = equip(owner, "qiao__jueying")
+  prohibitDiscard(room(), nil, protected)
+  local function canUse()
+    return inRoom(function() return Fk.skills[KUANGFU]:canUse(user) end)
+  end
+  lu.assertFalse(canUse())
+  local theirs = equip(owner, "qiao__chitu")
+  prohibitDiscard(room(), owner, theirs)
+  lu.assertFalse(user:prohibitDiscard(theirs))
+  lu.assertEquals(room():getCardArea(theirs), Card.PlayerEquip)
+  lu.assertTrue(canUse())
+  local hp, asked = owner.hp, false
+  FkTest.setNextReplies(owner, { "" })
+  skill_test.withSkillRequests(room(), KUANGFU, {
+    askToChooseCard = function(_, _, params)
+      lu.assertEquals(params.flag.card_data, { { "$Equip", { theirs } } })
+      return theirs
+    end,
+    askToChoosePlayers = function(self, chooser, params)
+      lu.assertEquals(params.prompt, "#qiao__skill_qun017_1-target")
+      lu.assertFalse(params.cancelable)
+      asked = true
+      return { owner }
+    end,
+  }, function()
+    runActiveSkill(user, KUANGFU, {}, {})
+  end)
+  lu.assertTrue(asked)
+  lu.assertEquals(owner.hp, hp - 1)
+  lu.assertEquals(room():getCardArea(theirs), Card.DiscardPile)
+  lu.assertEquals(room():getCardArea(protected), Card.PlayerEquip)
+  lu.assertEquals(room():getCardArea(mine), Card.PlayerEquip)
+end
+
+function Testqiao_qun_cards:testKuangfuPreventedDiscardStillSlashesWithoutDraw()
+  local user, target = p(1), p(2)
+  grant(user, KUANGFU)
+  grant(user, "qiao__skill_shu007_2")
+  clearCards(user)
+  clearCards(target)
+  local sword = give(user, "qiao__qinggang_sword", Card.Spade, 6)
+  inRoom(function()
+    room():moveCardTo({ sword }, Card.PlayerEquip, user, fk.ReasonPut, "test", nil, true)
+    room().current, user.phase = user, Player.Play
+    target.hp = target.maxHp
+  end)
+  FkTest.setNextReplies(target, { "" })
+  FkTest.setNextReplies(user, { FkTest.ReplyChooseCards({ sword }), FkTest.ReplyChoosePlayer({target}) })
+  skill_test.withSkillRequests(room(), KUANGFU, {
+    askToChooseCard = function() return sword end,
+  }, function() runActiveSkill(user, KUANGFU, {}, {}) end)
+  lu.assertEquals(room():getCardArea(sword), Card.PlayerEquip)
+  lu.assertEquals(target.hp, target.maxHp - 1)
+  lu.assertEquals(user:getHandcardNum(), 0)
 end
 
 -- 狂斧弃置自己的装备且本次【杀】造成伤害：摸两张牌。
@@ -424,6 +541,130 @@ function Testqiao_qun_cards:testXiaomengWithoutExtraTargetCanOnlyCancel()
   lu.assertEquals(reply, "__cancel")
   lu.assertEquals(user:usedSkillTimes(XIAOMENG, Player.HistoryTurn), 0)
   lu.assertEquals(original.hp, hp - 1)
+end
+
+local function checkShuangxiongReveal(hidden, lastCard)
+  local r, owner = room(), p(1)
+  inRoom(function()
+    -- 保留敌方，避免明置时全场同势力令对局提前结束。
+    skill_test.installDualGenerals(r, p(2), {
+      main = "qiao_test__wei_1", deputy = "qiao_test__wei_2", kingdom = "wei",
+    })
+    skill_test.installDualGenerals(r, owner, {
+      main = "qiao_heg__qun005", deputy = "qiao_test__qun_2", kingdom = "qun",
+    })
+    if hidden then
+      owner:hideGeneral(false)
+      owner:prelightSkill(SHUANGXIONG, true)
+    end
+  end)
+  clearCards(owner)
+  local red = give(owner, "qiao__jink", Card.Heart, 2)
+  local black = not lastCard and give(owner, "qiao__slash", Card.Spade, 3)
+  local atDiscard
+  local probe = fk.CreateSkill { name = "#qiao_shuangxiong_reveal_test" }
+  probe:addEffect(fk.AfterCardsMove, {
+    global = true,
+    can_refresh = function(self, event, target, player) return player == owner end,
+    on_refresh = function(self, event, target, player, moves)
+      for _, move in ipairs(moves) do
+        if move.skillName == SHUANGXIONG and move.moveReason == fk.ReasonDiscard then
+          atDiscard = owner.general
+        end
+      end
+    end,
+  })
+  FkTest.setNextReplies(owner, { FkTest.ReplyDiscard({ red }) })
+  inRoom(function()
+    r.current = owner
+    r:addSkill(probe:createSkill())
+    r.logic:trigger(fk.EventPhaseEnd, owner, PhaseData:new {
+      who = owner, reason = "game_rule", phase = Player.Draw,
+    })
+  end)
+  lu.assertEquals(r:getCardArea(red), Card.DiscardPile)
+  lu.assertEquals(atDiscard, "qiao_heg__qun005")
+  lu.assertEquals(owner:usedSkillTimes(SHUANGXIONG, Player.HistoryTurn), 1)
+  lu.assertEquals(owner:getMark("qiao_shuangxiong_color"), "red")
+  lu.assertTrue(owner:hasSkill(STATE))
+  black = black or give(owner, "qiao__slash", Card.Spade, 3)
+  lu.assertTrue(Fk.skills[STATE]:cardFilter(owner, black, {}, {}))
+  lu.assertEquals(Fk.skills[STATE]:viewAs(owner, { black }).trueName, "duel")
+end
+
+function Testqiao_qun_cards:testShuangxiongRevealsBeforeDiscard()
+  checkShuangxiongReveal(true, false)
+end
+
+function Testqiao_qun_cards:testShuangxiongRevealsBeforeDiscardingLastCard()
+  checkShuangxiongReveal(true, true)
+end
+
+function Testqiao_qun_cards:testShownShuangxiongDiscardsLastCard()
+  checkShuangxiongReveal(false, true)
+end
+
+function Testqiao_qun_cards:testShuangxiongPreventedDiscardPaysWithoutColor()
+  local owner = p(1)
+  clearCards(owner)
+  grant(owner, SHUANGXIONG)
+  grant(owner, "qiao__skill_shu007_2")
+  local sword = give(owner, "qiao__qinggang_sword", Card.Heart, 5)
+  inRoom(function() room():moveCardTo(sword, Card.PlayerEquip, owner, fk.ReasonPut) end)
+  FkTest.setNextReplies(owner, { FkTest.ReplyDiscard({ sword }), FkTest.ReplyChooseCards({ sword }) })
+  inRoom(function()
+    room().current = owner
+    room().logic:trigger(fk.EventPhaseEnd, owner, PhaseData:new {
+      who = owner, reason = "game_rule", phase = Player.Draw,
+    })
+  end)
+  lu.assertEquals(room():getCardArea(sword), Card.PlayerEquip)
+  lu.assertEquals(owner:usedSkillTimes(SHUANGXIONG, Player.HistoryGame), 1)
+  lu.assertEquals(owner:getMark("qiao_shuangxiong_color"), 0)
+  lu.assertFalse(owner:hasSkill(STATE))
+end
+
+function Testqiao_qun_cards:testShuangxiongCombinesPermissionsUntilTurnEnd()
+  local owner = p(1)
+  clearCards(owner)
+  grant(owner, SHUANGXIONG)
+  local red = give(owner, "qiao__peach", Card.Heart, 2)
+  local black = give(owner, "qiao__slash", Card.Spade, 3)
+  local state = Fk.skills[STATE]
+  local function activate(suit)
+    local cost = give(owner, "qiao__jink", suit, 5)
+    FkTest.setNextReplies(owner, { FkTest.ReplyDiscard({ cost }) })
+    inRoom(function()
+      room().current = owner
+      room().logic:trigger(fk.EventPhaseEnd, owner, PhaseData:new {
+        who = owner, reason = "game_rule", phase = Player.Draw,
+      })
+    end)
+    lu.assertEquals(room():getCardArea(cost), Card.DiscardPile)
+  end
+  activate(Card.Heart)
+  activate(Card.Diamond)
+  lu.assertFalse(state:cardFilter(owner, red, {}, {}))
+  lu.assertTrue(state:cardFilter(owner, black, {}, {}))
+  activate(Card.Spade)
+  inRoom(function()
+    room():handleAddLoseSkills(owner, "-" .. SHUANGXIONG, nil, false, true)
+  end)
+  for _, id in ipairs({ black, red }) do
+    lu.assertTrue(state:cardFilter(owner, id, {}, {}))
+    lu.assertEquals(state:viewAs(owner, { id }).trueName, "duel")
+  end
+  local status = require "packages.qiao.pkg.qiao_mode.skill_status"
+  local label = table.find(status.forPlayer(owner), function(entry)
+    return entry.id == "qiao_shuangxiong_color"
+  end)
+  lu.assertEquals(label.value, "红色、黑色")
+  inRoom(function()
+    room().logic:trigger(fk.TurnEnd, owner, TurnData:new(owner, "game_rule"))
+  end)
+  lu.assertFalse(owner:hasSkill(STATE, true))
+  lu.assertFalse(state:cardFilter(owner, red, {}, {}))
+  lu.assertFalse(state:cardFilter(owner, black, {}, {}))
 end
 
 -- 双雄：真实摸牌阶段结束弃红牌，本回合将黑色牌当【决斗】使用；决斗令自己

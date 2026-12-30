@@ -1,7 +1,9 @@
 # WEI013 荀彧
 
-## 〖节命〗
+## 节命
 
-[卡面原文](../standard-generals.md)规定每受到 1 点伤害可令一名角色摸牌至其体力上限，至多摸至五张。
+依[卡面原文](../standard-generals.md)与[伤害事件](../../../rulebook/events/damage.md)，每受到1点伤害，荀彧独立决定是否发动[〖节命〗](../../../rulebook/content/generals/standard/wei.md#wei013)，令一名角色将手牌补至其体力上限与5中的较小值。
 
-2026-12-26 用户确认，依[将牌补至 X 张](../../../rulebook/terms/card-op-terms/drawTo.md)，手牌已达到或超过目标张数仍可被选择。每点伤害独立决定是否发动，结算时仅在有差额时摸牌，已持有五张或更多时也不弃牌。[伤害事件](../../../rulebook/events/damage.md)
+2026-12-26 用户确认，按[补至](../../../rulebook/terms/card-op-terms/drawTo.md)的定义，手牌数已达到或超过目标张数的角色仍可选择。此时记录发动，既不摸牌也不弃牌。
+
+[实现与验证](../../development/implementation/generals/standard/wei013.md#节命)

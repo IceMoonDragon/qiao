@@ -15,6 +15,7 @@ local CardSelectionDialog = require "packages.qiao.pkg.qiao_mode.card_selection_
 local TargetRoles = require "packages.qiao.pkg.qiao_mode.target_roles"
 local SkillButtons = require "packages.qiao.pkg.qiao_mode.rules.skill_buttons"
 local SkillStatus = require "packages.qiao.pkg.qiao_mode.skill_status"
+local SlashTiming = require "packages.qiao.pkg.qiao_mode.rules.slash_use_timing"
 local Distance = require "packages.qiao.pkg.qiao_mode.rules.distance_corrections"
 local SP = require "packages.qiao.pkg.qiao_sp.common"
 local History = require "packages.qiao.pkg.qiao_generals.util.zhen_shi_history"
@@ -233,6 +234,7 @@ end
 
 -- 这些标记只改变本席显示。配对进度另行通知双方；涉及全桌的状态沿用整桌刷新。
 local seatStatusMarks = {
+  [SlashTiming.zhengyiDelta] = true,
   [Distance.LANGJI_TARGETED] = true,
   [SP.TONGXING_MARK] = true,
   [Han.USED_TRICKS] = true,
@@ -796,9 +798,7 @@ local function stripRichText(text)
 end
 
 local function isQiaoMode()
-  local room = Fk:currentRoom()
-  if room == nil or type(room.getSettings) ~= "function" then return false end
-  return Modes.inRoom(room)
+  return Modes.inRoom(Fk:currentRoom())
 end
 
 -- 选将悬浮框和原生详情都不传 player，不能仅依赖技能的 dynamic_desc。
@@ -1020,6 +1020,12 @@ function QiaoClient:virtualCardPicture(name)
     return formal
   end
   return name
+end
+
+function QiaoClient:promptControls()
+  if not Self or not canViewOwnHidden(self, Self.id) then return { seat = -1, buttons = {} } end
+  local debugMode = require "packages.qiao.pkg.qiao_mode.rules.debug_mode"
+  return { seat = Self.id, buttons = PromptSkip.skillButtons(Self), debug = debugMode.buttons(Self) }
 end
 
 function QiaoClient:canPrelightSkill(skillName)

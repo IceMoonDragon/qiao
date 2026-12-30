@@ -183,35 +183,54 @@ function M.isHumanSeat(ai, target)
   return target ~= ai.player and state ~= fk.Player_Robot and state ~= fk.Player_Invalid
 end
 
-local function humanAdjustment(ai, target, support)
-  if not M.isHumanSeat(ai, target) then return 0 end
-  local base = 0.05
-  if Locked.isHumanVsAI(ai.room) then
-    base = support and 0.15 or (Control.isRobot(ai.player) and 0.5 or 0.1)
-  end
-  local adjustment = 0.20 * Personality.axis(ai, "humanAttitude")
-  return adjustment + (support and base or -base)
-end
-
--- Human preference adds to the resulting attitude even at the extremes
--- of the faction score.
-local function targetAttitude(ai, target)
-  if ai:isFriend(target) then return 1 + humanAdjustment(ai, target, true) end
+-- Return the unadjusted attitude and the share attributable to support.
+-- Evaluate every seat on the same basis, before any human preference.
+local function baseAttitude(ai, target)
+  if ai:isFriend(target) then return 1, 1 end
   if ai:isEnemy(target) then
     local value = M.resourceScore(ai, target, M.pointsPerCard) / M.pointsPerCard
-    return math.max(-1, math.min(1, value)) + humanAdjustment(ai, target, false)
+    return math.max(-1, math.min(1, value)), 0
   end
   local Hidden = require "packages.qiao.pkg.qiao_mode.ai.hidden_targets"
   local side, allyChance = Hidden.side(ai, target)
   if not side then return end
-  if side == "friend" then return 1 + humanAdjustment(ai, target, true) end
-  if side == "enemy" then return -1 + humanAdjustment(ai, target, false) end
+  if side == "friend" then return 1, 1 end
+  if side == "enemy" then return -1, 0 end
   local bias = 0.10 * (1 + Personality.axis(ai, "risk"))
-  local unknown = -M.hiddenBaseHostility - bias + hiddenContainment(ai, target) + humanAdjustment(ai, target, false)
-  if allyChance then
-    return allyChance * (1 + humanAdjustment(ai, target, true)) + (1 - allyChance) * unknown
+  local unknown = -M.hiddenBaseHostility - bias + hiddenContainment(ai, target)
+  if allyChance then return allyChance + (1 - allyChance) * unknown, allyChance end
+  return unknown, 0
+end
+
+local fullHostilityThreshold = 0.5
+
+local function humanAttackScale(ai)
+  local memory = ai.handler and ai.mem
+  if memory and memory.humanAttackScale then return memory.humanAttackScale end
+  local highest = 0
+  for _, player in ipairs(ai.room:getPresentPlayers()) do
+    local base = baseAttitude(ai, player)
+    if base then highest = math.max(highest, -base) end
+    if highest >= fullHostilityThreshold then break end
   end
-  return unknown
+  local scale = math.min(1, highest / fullHostilityThreshold)
+  if memory then memory.humanAttackScale = scale end
+  return scale
+end
+
+local function targetAttitude(ai, target)
+  local base, support = baseAttitude(ai, target)
+  if not base or not M.isHumanSeat(ai, target) then return base end
+  local friendliness = Personality.axis(ai, "humanAttitude")
+  local humanVsAI = Locked.isHumanVsAI(ai.room)
+  local attitude = base + support * (0.20 * friendliness + (humanVsAI and 0.15 or 0.05))
+  if support == 1 then return attitude end
+  local hostility = 0.05
+  if humanVsAI then
+    hostility = Control.isRobot(ai.player) and Locked.humanHostility(ai.room) or 0.10
+  end
+  -- Attack priority uses negative attitude. Scale both signs of the correction.
+  return attitude - (1 - support) * (hostility - 0.30 * friendliness) * humanAttackScale(ai)
 end
 
 function M.attitude(ai, target)

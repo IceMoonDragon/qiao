@@ -155,7 +155,7 @@ end
 Testqiao_wei_phases.setup = function() prepare() end
 Testqiao_wei_phases.tearDown = support.clearRoom
 
---- 统计指定技能产生的“获得”移动，用于确认一次性获得。
+--- 同时记录判定牌的弃置和取得路径，避免只核对最终手牌。
 ---@param room Room
 ---@param expected table
 local function installObtainProbe(room, expected)
@@ -170,10 +170,19 @@ local function installObtainProbe(room, expected)
     end,
     on_refresh = function(self, event, target, player, data)
       for _, move in ipairs(data) do
+        if move.toArea == Card.DiscardPile then
+          for _, info in ipairs(move.moveInfo) do
+            if table.contains(expected.judged, info.cardId) then
+              table.insert(expected.discarded, info.cardId)
+            end
+          end
+        end
         if move.toArea == Card.PlayerHand and move.to == expected.player
           and move.skillName == expected.skill then
           expected.count = expected.count + 1
-          expected.cards = expected.cards + #move.moveInfo
+          for _, info in ipairs(move.moveInfo) do
+            table.insert(expected.fromAreas, info.fromArea)
+          end
         end
       end
     end,
@@ -191,15 +200,15 @@ function Testqiao_wei_phases:testLuoshenObtainsAllBlackJudgedCardsInOneMove()
   setHand(room, p1(), {})
   setHand(room, p2(), {})
   -- 判定顺序：黑桃、梅花、红桃。前两次黑色后各询问一次是否重复。
-  seedDrawPile(room, {
+  local judged = seedDrawPile(room, {
     { "qiao__jink", Card.Heart, 2 },
     { "qiao__jink", Card.Club, 4 },
     { "qiao__jink", Card.Spade, 3 },
   })
-  local expected = { player = p1(), skill = LS, count = 0, cards = 0 }
+  local expected = { player = p1(), skill = LS, count = 0, judged = judged, discarded = {}, fromAreas = {} }
   installObtainProbe(room, expected)
 
-  FkTest.setNextReplies(p1(), { "1", "1" })
+  FkTest.setNextReplies(p1(), { "1", "1", "1" })
   triggerPhase(room, p1(), Player.Start)
 
   local hand = p1():getCardIds("h")
@@ -209,8 +218,29 @@ function Testqiao_wei_phases:testLuoshenObtainsAllBlackJudgedCardsInOneMove()
   end
   -- 一次性获得：只产生一次得到移动，且包含两张判定牌。
   lu.assertEquals(expected.count, 1)
-  lu.assertEquals(expected.cards, 2)
+  lu.assertEquals(expected.discarded, { judged[1] }, "只有终止判定的红桃进入弃牌堆")
+  lu.assertEquals(expected.fromAreas, { Card.Processing, Card.Processing })
+  lu.assertItemsEquals(hand, { judged[2], judged[3] })
   lu.assertEquals(p1():usedSkillTimes(LS, Player.HistoryGame), 1)
+end
+
+function Testqiao_wei_phases:testLuoshenMayStopAfterBlack()
+  local room = FkTest.room
+  setHero(room, p1(), "qiao_heg__wei007")
+  setHand(room, p1(), {})
+  local ids = seedDrawPile(room, {
+    { "qiao__jink", Card.Heart, 2 }, { "qiao__jink", Card.Club, 4 },
+  })
+  local areaAtChoice
+  FkTest.setRoomBreakpoint(p1(), "AskForSkillInvoke", function(request)
+    if request[2] == "#" .. LS .. "-repeat" then areaAtChoice = room:getCardArea(ids[2]) end
+    return false
+  end)
+  FkTest.setNextReplies(p1(), { "1", "" })
+  triggerPhase(room, p1(), Player.Start)
+  lu.assertEquals(areaAtChoice, Card.Processing)
+  lu.assertEquals(p1():getCardIds("h"), { ids[2] })
+  lu.assertEquals(room.draw_pile[1], ids[1])
 end
 
 -- 神速：三个对应阶段 -------------------------------------------------------
@@ -402,6 +432,37 @@ function Testqiao_wei_phases:testQiaobianDrawPhaseSkipGainsOneHandCard()
   lu.assertEquals(room:getCardArea(theirs[1]), Card.PlayerHand)
   lu.assertEquals(room:getCardOwner(theirs[1]).id, p1().id)
   lu.assertEquals(p1():usedSkillTimes(QB, Player.HistoryGame), 1)
+end
+
+function Testqiao_wei_phases:testQiaobianChoosesEachHandCardInActionOrder()
+  local room, zhanghe = FkTest.room, p1()
+  setHero(room, zhanghe, "qiao_heg__wei009")
+  local cost = setHand(room, zhanghe, { { "qiao__jink", Card.Heart, 2 } })[1]
+  local a = setHand(room, p2(), {
+    { "qiao__slash", Card.Spade, 3 }, { "qiao__peach", Card.Heart, 4 },
+  })
+  local b = setHand(room, p3(), {
+    { "qiao__jink", Card.Club, 5 }, { "qiao__slash", Card.Spade, 6 },
+  })
+  local data = PhaseData:new { who = zhanghe, reason = "game_rule", phase = Player.Draw }
+  local asked = {}
+  FkTest.setRoomBreakpoint(zhanghe, "AskForCardChosen", function(request)
+    table.insert(asked, { request[1].id, request[2] })
+    return false
+  end)
+  -- 故意反向点选角色。两人均有多张手牌，不能用单牌自动取得或随机结果代替选牌。
+  FkTest.setNextReplies(zhanghe, {
+    FkTest.ReplyDiscard({ cost }), FkTest.ReplyChoosePlayer({ p3(), p2() }), a[2], b[1],
+  })
+  inRoom(function()
+    room.current = zhanghe
+    room.logic:trigger(fk.EventPhaseChanging, zhanghe, data)
+  end)
+  lu.assertTrue(data.skipped)
+  lu.assertEquals(asked, { { p2().id, "h" }, { p3().id, "h" } })
+  lu.assertItemsEquals(zhanghe:getCardIds("h"), { a[2], b[1] })
+  lu.assertEquals(p2():getCardIds("h"), { a[1] })
+  lu.assertEquals(p3():getCardIds("h"), { b[2] })
 end
 
 function Testqiao_wei_phases:testQiaobianPlayPhaseMovesBoardCard()

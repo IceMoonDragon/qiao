@@ -9,6 +9,7 @@
 --   * 是自己的牌且造成伤害：摸两张牌。
 -- 不以本回合其他【杀】的伤害代替，也不在声明用牌时提前终止。
 local C = require "packages.qiao.pkg.qiao_mode.rules.card_use_targets"
+local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
 
 local skill = fk.CreateSkill {
   name = "qiao__skill_qun017_1",
@@ -22,10 +23,14 @@ local function slashPolicy()
   return C.bypassDistance({ names = { SLASH } })
 end
 
-local function equipmentOwners(room)
+local function availableEquipment(player, owner)
+  return table.filter(owner:getCardIds("e"), function(id) return not player:prohibitDiscard(id) end)
+end
+
+local function equipmentOwners(room, player)
   if room == nil then return {} end
   return table.filter(room:getPresentPlayers(), function(p)
-    return not p:isRemoved() and #p:getCardIds("e") > 0
+    return not p:isRemoved() and #availableEquipment(player, p) > 0
   end)
 end
 
@@ -61,14 +66,14 @@ skill:addEffect("active", {
     local room = Fk:currentRoom()
     return player.phase == Player.Play
       and player:usedSkillTimes(skill.name, Player.HistoryPhase) == 0
-      and #equipmentOwners(room) > 0
+      and #equipmentOwners(room, player) > 0
       and hasSlashTarget(room, player)
   end,
   on_use = function(self, room, effect)
     local player = effect.from
     if player == nil or player.dead then return end
 
-    local owners = equipmentOwners(room)
+    local owners = equipmentOwners(room, player)
     if #owners == 0 then return end
     local owner = owners[1]
     if #owners > 1 then
@@ -78,21 +83,24 @@ skill:addEffect("active", {
         targets = owners,
         skill_name = skill.name,
         prompt = "#qiao__skill_qun017_1-owner",
-        cancelable = true,
+        cancelable = false,
       })
       owner = chosen and chosen[1]
     end
     if owner == nil or owner.dead or owner:isRemoved() then return end
 
+    local ids = availableEquipment(player, owner)
+    if #ids == 0 then return end
     local cardId = room:askToChooseCard(player, {
       target = owner,
-      flag = "e",
+      flag = #ids == #owner:getCardIds("e") and "e" or { card_data = { { "$Equip", ids } } },
       skill_name = skill.name,
       prompt = "#qiao__skill_qun017_1-card",
     })
-    if cardId == nil or not table.contains(owner:getCardIds("e"), cardId) then return end
-    local fromSelf = owner == player
-    room:throwCard({ cardId }, skill.name, owner, player)
+    if not table.contains(availableEquipment(player, owner), cardId) then return end
+    local moves = Discard.discardFrom(player, owner, { cardId }, skill.name)
+    -- 移动被防止仍须用杀，但没有弃置过的牌可建立后续分支。
+    local mark = moves[1] and { user = player.id, self = moves[1].from == player }
 
     -- 弃置后重新计算目标与最大目标数（可能失去方天画戟等来源）。
     local targets = slashTargets(room, player)
@@ -107,12 +115,12 @@ skill:addEffect("active", {
       targets = targets,
       skill_name = skill.name,
       prompt = "#qiao__skill_qun017_1-target",
-      cancelable = true,
+      cancelable = false,
     })
     if tos == nil or #tos == 0 then return end
 
     C.useVirtualCard(room, player, SLASH, nil, tos, skill.name, nil, {
-      [MARK] = { user = player.id, self = fromSelf },
+      [MARK] = mark,
     }, slashPolicy())
   end,
 })

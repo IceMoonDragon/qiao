@@ -158,7 +158,7 @@ function Testqiao_wu_phases:testKejiUsesPlayPhaseColorsOnly()
   -- 两种颜色均使用：不加手牌上限。
   use(p1, Fk:getCardById(black), { p2 })
   use(p1, Fk:getCardById(red), { p2 })
-  triggerPhaseChanging(p1, Player.Discard)
+  triggerPhase(p1, Player.Discard)
   lu.assertEquals(p1:getMark(MarkEnum.AddMaxCardsInTurn), 0)
 
   -- 只使用一种颜色：+4。
@@ -168,17 +168,56 @@ function Testqiao_wu_phases:testKejiUsesPlayPhaseColorsOnly()
   end)
   use(p1, Fk:getCardById(red), { p2 })
   triggerPhaseChanging(p1, Player.Discard)
+  lu.assertEquals(p1:getMark(MarkEnum.AddMaxCardsInTurn), 0, "弃牌阶段开始前仍可能跳过此阶段")
+  triggerPhase(p1, Player.Discard)
   lu.assertEquals(p1:getMark(MarkEnum.AddMaxCardsInTurn), 4)
 end
 
-function Testqiao_wu_phases:testMoudanCountsWholeTurnAndGrantsShelieWithoutUsingIt()
+function Testqiao_wu_phases:testMouduanNeedsMovableCardWithOnlyOneCondition()
+  local owner = p(1)
+  setGeneral(owner, "qiao_heg__wu003")
+  lu.assertFalse(W.hasMovableBoardCard(room()))
+  local asked = 0
+  skill_test.withSkillRequests(room(), MOUDUAN, {
+    askToSkillInvoke = function() asked = asked + 1; return true end,
+    askToChooseToMoveCardInBoard = function() error("无牌可移时不应询问移牌") end,
+  }, function()
+    inRoom(function() H.clear(room()) end)
+    triggerPhase(owner, Player.Finish)
+    lu.assertEquals(asked, 0)
+
+    inRoom(function()
+      owner.phase = Player.Play
+      for _, suit in ipairs({ Card.Spade, Card.Heart, Card.Club, Card.Diamond }) do
+        H.recordUsed(room(), owner, Fk:cloneCard("qiao__slash", suit, 7))
+      end
+    end)
+    triggerPhase(owner, Player.Finish)
+    lu.assertEquals(asked, 0)
+    lu.assertEquals(owner:usedSkillTimes(MOUDUAN, Player.HistoryGame), 0)
+    lu.assertFalse(owner:hasSkill(SHELIE))
+
+    inRoom(function()
+      H.clear(room())
+      owner.phase = Player.Play
+      for _, name in ipairs({ "qiao__slash", "qiao__axe", "qiao__dismantlement" }) do
+        H.recordUsed(room(), owner, Fk:cloneCard(name, Card.Spade, 7))
+      end
+    end)
+    triggerPhase(owner, Player.Finish)
+    lu.assertEquals(asked, 0)
+    lu.assertEquals(owner:usedSkillTimes(MOUDUAN, Player.HistoryGame), 0)
+    lu.assertFalse(owner:hasSkill(SHELIE))
+  end)
+end
+
+function Testqiao_wu_phases:testMouduanGrantsShelieWithoutUsingIt()
   local p1, p2 = p(1), p(2)
   setGeneral(p1, "qiao_heg__wu003")
   clearCards(p1)
   clearCards(p2)
   inRoom(function() p2.hp = 30; H.clear(room()); room().current = p1; p1.phase = Player.Play end)
-  -- 四项条件：四种花色 + 三种类别，测试数据必须同时满足两项，谋断才会
-  -- 授予涉猎（只满足花色时按规则不授予）。
+  -- 同时满足四种花色和三种类别才会获得〖涉猎〗。
   FkTest.setNextReplies(p2, { "", "" })
   local spadeSlash = give(p1, "qiao__slash", Card.Spade)
   local diamondSlash = give(p1, "qiao__slash", Card.Diamond)
@@ -207,11 +246,17 @@ function Testqiao_wu_phases:testMoudanCountsWholeTurnAndGrantsShelieWithoutUsing
     askToChooseCards = function() return {equip} end,
   }, function()
     clearCards(p1, "e")
+    for _, player in ipairs(room().alive_players) do
+      lu.assertEquals(#player:getCardIds("ej"), 0)
+    end
     triggerPhase(p1, Player.Finish)
     lu.assertTrue(asked)
     lu.assertTrue(p1:hasSkill(SHELIE))
     lu.assertEquals(p1:getHandcardNum(), beforeHand)
     asked = false
+    triggerPhase(p1, Player.Finish)
+    lu.assertFalse(asked, "已有涉猎且无牌可移时不能发动")
+    lu.assertEquals(p1:usedSkillTimes(MOUDUAN, Player.HistoryGame), 1)
     inRoom(function() room():moveCardIntoEquip(p1, equip, "test", true, p1) end)
     triggerPhase(p1, Player.Finish)
   end)

@@ -302,20 +302,20 @@ end
 function Testqiao_jin_sources:testFuliDrawsExtraThenGivesShownCardAndMarksSuit()
   local room = prepare("qiao_heg__jin016")
   local zhangHua, drawer = p1(), p2()
-  local sendLog, invocations = room.sendLog, {}
+  local sendLog, invocations, asked = room.sendLog, {}, nil
   room.sendLog = function(self, log, ...)
     if log.type == "#InvokeSkill" then
       local sk = Fk.skills[log.arg]
       local name = sk and sk:getSkeleton().name
       if name == FULI or name == "qiao__jin_sources_rule" then
-        table.insert(invocations, name)
+        table.insert(invocations, { name, log.from })
       end
     end
     return sendLog(self, log, ...)
   end
   local shown
   skill_test.withSkillRequests(room, FULI, {
-    askToSkillInvoke = function() return true end,
+    askToSkillInvoke = function(_, who) asked = who; return true end,
     askToCards = function(self, player, params, original)
       shown = player:getCardIds("h")[1]
       return { shown }
@@ -331,7 +331,12 @@ function Testqiao_jin_sources:testFuliDrawsExtraThenGivesShownCardAndMarksSuit()
   end)
 
   room.sendLog = sendLog
-  lu.assertEquals(invocations, { FULI })
+  lu.assertIs(asked, drawer)
+  lu.assertEquals(invocations, { { FULI, drawer.id } })
+  lu.assertEquals(drawer:usedSkillTimes(FULI, Player.HistoryGame), 1)
+  lu.assertEquals(zhangHua:usedSkillTimes(FULI, Player.HistoryGame), 0)
+  lu.assertTrue(zhangHua:hasSkill(FULI))
+  lu.assertFalse(drawer:hasSkill(FULI))
   lu.assertNotNil(shown)
   lu.assertTrue(table.contains(zhangHua:getCardIds("h"), shown))
   lu.assertEquals(drawer:getMark("qiao_jin016_1_suit" .. Fk:getCardById(shown).suit .. "-turn"), 1)
@@ -532,6 +537,20 @@ function Testqiao_jin_sources:testExtraSkillLossDoesNotTravelWithExchange()
   lu.assertFalse(owner:hasSkill(EXTRA))
 end
 
+function Testqiao_jin_sources:testShangshiDrawToSmallerHandSizeStillCounts()
+  local room = prepare("qiao_heg__jin010")
+  local owner = p1()
+  local cards = give(room, owner, { { "qiao__jink" }, { "qiao__slash" } })
+  FkTest.setNextReplies(owner, { { SHANGSHI_DRAW } })
+  inRoom(function()
+    owner.hp = owner.maxHp - 1
+    owner.phase = Player.Finish
+    room.logic:trigger(fk.EventPhaseStart, owner, { phase = Player.Finish })
+  end)
+  lu.assertEquals(owner:usedSkillTimes(SHANGSHI, Player.HistoryGame), 1)
+  lu.assertEquals(owner:getCardIds("h"), cards)
+end
+
 function Testqiao_jin_sources:testShangshiRequiresHandMaterialAndDoesNotCountCancellation()
   local room = prepare("qiao_heg__jin010")
   local owner, target = p1(), p2()
@@ -544,7 +563,8 @@ function Testqiao_jin_sources:testShangshiRequiresHandMaterialAndDoesNotCountCan
   local requests = 0
 
   skill_test.withSkillRequests(room, SHANGSHI, {
-    askToChoice = function()
+    askToChoice = function(_, _, params)
+      lu.assertEquals(params.choices, { SHANGSHI_DRAW })
       requests = requests + 1
       return "Cancel"
     end,
@@ -555,7 +575,7 @@ function Testqiao_jin_sources:testShangshiRequiresHandMaterialAndDoesNotCountCan
     end)
   end)
 
-  lu.assertEquals(requests, 0)
+  lu.assertEquals(requests, 1)
   lu.assertEquals(target.hp, hp)
   lu.assertEquals(#owner:getCardIds("h"), 0)
   lu.assertEquals(owner:usedSkillTimes(SHANGSHI, Player.HistoryGame), 0)
@@ -563,7 +583,8 @@ function Testqiao_jin_sources:testShangshiRequiresHandMaterialAndDoesNotCountCan
   local materials = give(room, owner, { { "qiao__jink" } })
   give(room, target, { { "qiao__peach" } })
   skill_test.withSkillRequests(room, SHANGSHI, {
-    askToChoice = function()
+    askToChoice = function(_, _, params)
+      lu.assertEquals(params.choices, { SHANGSHI_DRAW })
       requests = requests + 1
       return "Cancel"
     end,
@@ -575,11 +596,11 @@ function Testqiao_jin_sources:testShangshiRequiresHandMaterialAndDoesNotCountCan
       Qianxi.clear(room)
     end)
   end)
-  lu.assertEquals(requests, 0, "唯一手牌受潜袭限制时冰杀项不可用")
+  lu.assertEquals(requests, 2, "唯一手牌受潜袭限制时冰杀项不可用")
 
   skill_test.withSkillRequests(room, SHANGSHI, {
     askToChoice = function(self, player, params, original)
-      lu.assertEquals(params.choices, { SHANGSHI_SLASH })
+      lu.assertEquals(params.choices, { SHANGSHI_SLASH, SHANGSHI_DRAW })
       lu.assertEquals(params.all_choices, { SHANGSHI_SLASH, SHANGSHI_DRAW })
       return original(self, player, params)
     end,
@@ -602,6 +623,55 @@ function Testqiao_jin_sources:testShangshiRequiresHandMaterialAndDoesNotCountCan
   end)
 end
 
+local function checkShangshiCarriage(withHand)
+  local room = prepare("qiao_heg__jin010")
+  local owner, target = p1(), p2()
+  local cards = withHand and give(room, owner, { { "qiao__jink" } }) or {}
+  -- 若把“辎”计入手牌，双方手牌数就会相等，第一项会被错误禁用。
+  give(room, target, { { "qiao__peach" } })
+  if withHand then give(room, target, { { "qiao__peach" } }) end
+  local stored
+  inRoom(function()
+    local ox = room:printCard("qiao__wooden_ox", Card.Diamond, 5)
+    room:moveCardIntoEquip(owner, ox.id, "test", true, owner)
+    stored = room:printCard("qiao__slash", Card.Club, 7).id
+    owner:addToPile("$sa_carriage", { stored }, false, "test")
+    target.phase = Player.Finish
+  end)
+  lu.assertTrue(table.contains(owner:getHandlyIds(), stored))
+  table.insert(cards, stored)
+  local hp = target.hp
+  local asked = 0
+  FkTest.setNextReplies(owner, { { SHANGSHI_SLASH }, FkTest.ReplyChooseCards(cards), "" })
+  skill_test.withSkillRequests(room, SHANGSHI, {
+    askToChoice = function(self, who, params, original)
+      lu.assertEquals(params.choices, { SHANGSHI_SLASH, SHANGSHI_DRAW })
+      return original(self, who, params)
+    end,
+    askToCards = function(self, who, params, original)
+      asked = asked + 1
+      lu.assertEquals(params.max_num, #cards)
+      lu.assertEquals(params.expand_pile, { stored })
+      lu.assertTrue(Exppattern:Parse(params.pattern):match(Fk:getCardById(stored)))
+      return original(self, who, params)
+    end,
+  }, function()
+    inRoom(function() room.logic:trigger(fk.EventPhaseStart, target, { phase = Player.Finish }) end)
+  end)
+  lu.assertEquals(asked, 1)
+  lu.assertEquals(owner:usedSkillTimes(SHANGSHI, Player.HistoryGame), 1)
+  lu.assertEquals(target.hp, hp - 1)
+  for _, id in ipairs(cards) do lu.assertEquals(room:getCardArea(id), Card.DiscardPile) end
+end
+
+function Testqiao_jin_sources:testShangshiUsesCarriageWithoutHandCards()
+  checkShangshiCarriage(false)
+end
+
+function Testqiao_jin_sources:testShangshiCombinesCarriageAndHand()
+  checkShangshiCarriage(true)
+end
+
 function Testqiao_jin_sources:testShangshiCanUseTwoCardsWhenSingleSuitIsProhibited()
   local room = prepare("qiao_heg__jin010")
   local owner, target = p1(), p2()
@@ -619,6 +689,34 @@ function Testqiao_jin_sources:testShangshiCanUseTwoCardsWhenSingleSuitIsProhibit
   end)
   lu.assertEquals(target.hp, hp - 1)
   lu.assertEquals(#owner:getCardIds("h"), 0)
+end
+
+function Testqiao_jin_sources:testFuliDecliningOneSourceDoesNotCancelAnother()
+  local room = prepare("qiao_heg__jin016")
+  local owner, drawer = p1(), p2()
+  local asked, shown = {}, nil
+  inRoom(function()
+    room:setCurrent(drawer)
+    room:handleAddLoseSkills(drawer, FULI, nil, false, true)
+    skill_test.withSkillRequests(room, FULI, {
+      askToSkillInvoke = function(_, who, params)
+        lu.assertIs(who, drawer)
+        table.insert(asked, params.prompt)
+        return #asked == 2
+      end,
+      askToCards = function(_, who)
+        shown = who:getCardIds("h")[1]
+        return { shown }
+      end,
+    }, function()
+      GameEvent.Phase:create(PhaseData:new { who = drawer, phase = Player.Draw }):exec()
+    end)
+  end)
+  lu.assertEquals(asked, { "#" .. FULI .. "-invoke:" .. drawer.id, "#" .. FULI .. "-invoke:" .. owner.id })
+  lu.assertEquals(drawer:usedSkillTimes(FULI, Player.HistoryGame), 1)
+  lu.assertEquals(owner:usedSkillTimes(FULI, Player.HistoryGame), 0)
+  lu.assertNotNil(shown)
+  lu.assertIs(room:getCardOwner(shown), owner)
 end
 
 function Testqiao_jin_sources:testFuliPromiseStillResolvesAfterSkillLost()

@@ -1,6 +1,7 @@
 -- JIN011/JIN012/JIN014 晋标准包首批：果毅、慈威、弘训、膂力、夺气。
 -- 规则依据：docs/rules/generals/jin011-zhanghu-yuechen.md、
 -- docs/rules/generals/jin012-yanghuiyu.md、docs/rules/generals/jin014-wenyang.md。
+local prohibitDiscard = __dofile("../../../tests/support/prohibit_discard.lua")
 local support = __dofile("../../../tests/support/hegemony.lua")
 local skill_test = __dofile("../../../tests/support/skill_test.lua")
 
@@ -141,6 +142,7 @@ function Testqiao_jin_basic:testGuoyiBothBranchesAndDamage()
   local p = p1()
   local basics = setHand(room, p, { { "slash" }, { "jink" } })
   local equip = addEquip(room, p2(), "jueying")
+  prohibitDiscard(room, p2(), equip)
   local hand = setHand(room, p3(), { { "peach" } })[1]
   inRoom(function() p3().hp = p3().maxHp end)
   local before = p2().hp
@@ -410,7 +412,7 @@ function Testqiao_jin_basic:testLvliSecondOptionAvailabilityAndNoHpReduction()
   lu.assertEquals(p.hp, 3) -- 弃置2张后回复至2，不把较高的体力降为2
 end
 
-function Testqiao_jin_basic:testLvliDrawOptionDisabledWhenHandNotBelowHp()
+function Testqiao_jin_basic:testLvliDrawOptionAllowedWhenHandNotBelowHp()
   local room = prepare("qiao_heg__jin014")
   local p = p1()
   setHand(room, p, { { "slash" }, { "jink" } })
@@ -422,7 +424,7 @@ function Testqiao_jin_basic:testLvliDrawOptionDisabledWhenHandNotBelowHp()
       if player == p and params.skill_name == LVLI then
         seen = table.simpleClone(params.choices)
         lu.assertEquals(params.all_choices, { LVLI_DRAW, LVLI_RECOVER })
-        return LVLI_RECOVER
+        return LVLI_DRAW
       end
       return original(self, player, params)
     end,
@@ -431,8 +433,9 @@ function Testqiao_jin_basic:testLvliDrawOptionDisabledWhenHandNotBelowHp()
     dealDamage(room, p, p2())
   end)
 
-  lu.assertEquals(seen, { LVLI_RECOVER })
-  lu.assertEquals(#p:getCardIds("h"), 0)
+  lu.assertEquals(seen, { LVLI_DRAW, LVLI_RECOVER })
+  lu.assertEquals(#p:getCardIds("h"), 2)
+  lu.assertEquals(p:usedSkillTimes(LVLI, Player.HistoryTurn), 1)
   lu.assertEquals(p.hp, 2)
 end
 

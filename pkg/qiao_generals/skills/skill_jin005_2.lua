@@ -6,8 +6,9 @@
 -- 受伤者通常已在 ChangeHp 的连环重置中解除横置，但若仍横置，后一部分仍会再次
 -- 纳入，不做全局去重。读取当前横置状态，不使用伤害前快照，也不使用
 -- DamageFinished 时机。弃牌由羊祜选择，目标只提供自己的牌。
-local J = require "packages.qiao.pkg.qiao_generals.util.jin_chain"
 local Discard = require "packages.qiao.pkg.qiao_mode.rules.discard_payment"
+local J = require "packages.qiao.pkg.qiao_generals.util.jin_chain"
+local From = require "packages.qiao.pkg.qiao_generals.util.discard_from"
 
 local skill = fk.CreateSkill {
   name = "qiao__skill_jin005_2",
@@ -15,13 +16,20 @@ local skill = fk.CreateSkill {
 }
 skill.qiaoImplemented = true
 
-local function canDiscardFrom(player, to)
-  if not to or to.dead or to:isRemoved() then return false end
-  if to == player then
-    return Discard.check(player, {include_equip = true, skill_name = skill.name}).executable
-  end
-  -- 他人选弃不受目标自身的禁弃限制。
-  return not to:isNude()
+local function canDiscardFrom(player, owner)
+  if not owner or owner.dead or owner:isRemoved() then return false end
+  -- 他人不能自行弃置的牌仍可由羊祜弃置。自弃时还须检查代弃。
+  if owner ~= player then return From.canDiscardFrom(player, owner) end
+  return Discard.check(player, {
+    min_num = 1, max_num = 1, include_equip = true, skill_name = skill.name,
+  }).executable
+end
+
+local function hasDiscardableCard(player, victim)
+  if canDiscardFrom(player, victim) then return true end
+  return table.find(J.chainedAlivePlayers(player.room), function(owner)
+    return canDiscardFrom(player, owner)
+  end) ~= nil
 end
 
 --- 羊祜从一名角色手牌或装备区选择一张可弃置的牌弃置。
@@ -38,14 +46,8 @@ local function discardOne(room, player, target)
     })
     return
   end
-  local ids = target:getCardIds("he")
-  local id = room:askToChooseCard(player, {
-    target = target,
-    flag = "he",
-    skill_name = skill.name,
-    prompt = "#qiao__skill_jin005_2-discard::" .. target.id,
-  })
-  if id == nil or id == -1 or not table.contains(ids, id) then return end
+  local id = From.choose(room, player, target, skill.name, "#qiao__skill_jin005_2-discard::" .. target.id)
+  if not id or target.dead or target:isRemoved() then return end
   room:throwCard({ id }, skill.name, target, player)
 end
 
@@ -55,9 +57,7 @@ skill:addEffect(fk.Damage, {
     return target == player and not player.dead and player:hasSkill(skill.name)
       and data ~= nil and data.from == player
       and J.isAttributeDamage(data.damageType)
-      and (canDiscardFrom(player, data.to) or table.find(J.chainedAlivePlayers(player.room), function(to)
-        return canDiscardFrom(player, to)
-      end) ~= nil)
+      and hasDiscardableCard(player, data.to)
   end,
   on_cost = function(self, event, target, player, data)
     return player.room:askToSkillInvoke(player, {

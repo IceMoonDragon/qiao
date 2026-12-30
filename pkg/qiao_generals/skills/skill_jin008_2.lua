@@ -4,6 +4,7 @@
 -- 出牌阶段限一次，与一名合法其他角色真实拼点；赢才获得其所有手牌，然后按
 -- 此时自己全部手牌数向下取半交还，不是只分刚获得的牌，也不使用拼点前快照。
 -- 平局为没赢，不进入获得与交还分支。客户端可用性不读取 player.room。
+local Prey = require "packages.qiao.pkg.qiao_mode.rules.prey"
 local skill = fk.CreateSkill {
   name = "qiao__skill_jin008_2",
   max_phase_use_time = 1,
@@ -46,12 +47,11 @@ skill:addEffect("active", {
     local result = pindian.results and pindian.results[to]
     if result == nil or result.winner ~= player then return end
 
-    -- 实际获得其所有手牌，再以获得后的自己全部手牌数计算交还数量。
+    -- 以本次获得的移牌记录判断是否执行交还，已经获得又移出的牌仍算获得过。
     local hand = to:getCardIds(Player.Hand)
-    if #hand > 0 and to:isAlive() then
-      room:moveCardTo(hand, Card.PlayerHand, player, fk.ReasonPrey,
-        skill.name, nil, false, player)
-    end
+    if #hand == 0 or to.dead or player.dead then return end
+    local gained = Prey.obtain(room, player, hand, skill.name)
+    if #gained == 0 or player.dead then return end
 
     local total = #player:getCardIds(Player.Hand)
     local giveCount = math.floor(total / 2)

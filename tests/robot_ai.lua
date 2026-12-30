@@ -1432,8 +1432,8 @@ function Testqiao_robot_ai:testHumanAttitudeChangesCloseAttackAndSupportChoices(
       lu.assertAlmostEquals(ai:supportScore(otherAlly, 2), 2 * (1 + expected), 1e-8)
     end
     for _, sample in ipairs({
-      { -1, 0.25, -0.15 }, { -0.5, 0.15, -0.05 }, { 0, 0.05, 0.05 },
-      { 0.5, -0.05, 0.15 }, { 1, -0.15, 0.25 },
+      { -1, 0.35, -0.15 }, { -0.5, 0.20, -0.05 }, { 0, 0.05, 0.05 },
+      { 0.5, -0.10, 0.15 }, { 1, -0.25, 0.25 },
     }) do
       ai.personalityAxes = { humanAttitude = sample[1] }
       checkAttackBonus(sample[2])
@@ -1463,29 +1463,50 @@ function Testqiao_robot_ai:testHumanAttitudeChangesCloseAttackAndSupportChoices(
     lu.assertEquals(chooseAlly(), { ally.id })
 
     room.settings._mode = { [Locked.ruleKey] = Locked.humanVsAI }
-    checkAttackBonus(0.25)
+    checkAttackBonus(0.35)
     room.settings.gameMode = Modes.locked
-    checkAttackBonus(0.70)
+    checkAttackBonus(0.45)
     checkSupportBonus(-0.05)
     lu.assertEquals(chooseAlly(), { ally.id })
     ai.personalityAxes = { humanAttitude = 0 }
-    checkAttackBonus(0.5)
+    checkAttackBonus(0.15)
     checkSupportBonus(0.15)
     lu.assertEquals(chooseAlly(), { otherAlly.id })
+    ai.personalityAxes = { humanAttitude = 0.5 }
+    checkAttackBonus(0)
     ai.personalityAxes = { humanAttitude = 1 }
     otherEnemy.serverplayer:setState(fk.Player_Trust)
     room.settings.gameMode = Modes.humanVsAI
-    checkAttackBonus(0.30)
+    checkAttackBonus(-0.15)
     checkSupportBonus(0.35)
+    -- 同等收益下，极友好的机器人优先攻击电脑，中立机器人优先攻击真人。
+    room:setPlayerProperty(player, "phase", Player.Play)
+    lu.assertEquals(reply(player, "PlayCard", {}).targets, { enemy.id })
+    ai.personalityAxes = { humanAttitude = 0 }
+    lu.assertEquals(reply(player, "PlayCard", {}).targets, { otherEnemy.id })
+    for _, sample in ipairs({
+      { "qiao_hostility_slight", 0.05 }, { "qiao_hostility_medium", 0.15 },
+      { "qiao_hostility_high", 0.30 }, { "qiao_hostility_crisis", 0.50 }, { "invalid", 0.15 },
+    }) do
+      room.settings._mode[Locked.hostilityKey] = sample[1]
+      ai.personalityAxes = { humanAttitude = 0.4 }
+      checkAttackBonus(sample[2] - 0.12)
+      checkSupportBonus(0.23)
+      local target = sample[2] > 0.12 and otherEnemy or enemy
+      lu.assertEquals(reply(player, "PlayCard", {}).targets, { target.id })
+    end
+    room.settings._mode[Locked.hostilityKey] = "qiao_hostility_crisis"
+    room:setPlayerProperty(player, "phase", Player.NotActive)
+    ai.personalityAxes = { humanAttitude = 1 }
     player.serverplayer:setState(fk.Player_Trust)
-    checkAttackBonus(-0.10)
+    checkAttackBonus(-0.20)
     ai.personalityAxes = { humanAttitude = 0 }
     checkAttackBonus(0.1)
     player.serverplayer:setState(fk.Player_Robot)
     room.settings.gameMode = Modes.locked
     room.settings._mode[Locked.ruleKey] = Locked.twoVsTwo
     ai.personalityAxes = { humanAttitude = 1 }
-    checkAttackBonus(-0.15)
+    checkAttackBonus(-0.25)
     checkSupportBonus(0.25)
   end)
 end
@@ -1740,6 +1761,64 @@ function Testqiao_robot_ai:testHiddenContainmentDependsOnHowPublicStrengthIsSpli
   end)
 end
 
+function Testqiao_robot_ai:testHumanAttackScalesWithStrongestPresentOpponent()
+  scenario(function(room, player, human, other, strong)
+    for i = 6, 8 do
+      room:killPlayer { who = room.players[i], extra_data = { ignorePunishment = true } }
+    end
+    room:setPlayerProperty(other, "kingdom", "qun")
+    room:setPlayerProperty(strong, "kingdom", "wu")
+    for _, actor in ipairs(room:getPresentPlayers()) do
+      actor.serverplayer:setState(fk.Player_Robot)
+      actor:throwAllCards("he")
+      room:setPlayerProperty(actor, "hp", 3)
+      room:setPlayerProperty(actor, "shield", 0)
+    end
+    -- Two Wu seats face three singletons. Before scaling, +0.35 would
+    -- push the lone human above Wu even with identical tactical payoffs.
+    local ai = player.ai
+    local highest, base = -ai:attitude(strong), ai:attitude(human)
+    lu.assertTrue(highest > 0 and highest < 0.5)
+    lu.assertTrue(0.35 - base > highest)
+    local scale = highest / 0.5
+    human.serverplayer:setState(fk.Player_Online)
+    ai.personalityAxes = { humanAttitude = -1 }
+    lu.assertAlmostEquals(ai:attitude(human), base - 0.35 * scale, 1e-8)
+    lu.assertAlmostEquals(ai:attitude(strong), -highest, 1e-8)
+    local chosen = room:askToChoosePlayers(player, {
+      targets = { human, strong }, min_num = 1, max_num = 1, cancelable = false,
+      skill_name = "qiao__skill_shu085b_1", prompt = "#qiao__skill_shu085b_1-duel",
+    })
+    lu.assertEquals(chosen[1].id, strong.id)
+    ai.personalityAxes = { humanAttitude = 1 }
+    lu.assertAlmostEquals(ai:attitude(human), base + 0.25 * scale, 1e-8)
+    room.settings.gameMode = Modes.humanVsAI
+    room.settings._mode = { [Locked.hostilityKey] = "qiao_hostility_high" }
+    lu.assertAlmostEquals(ai:attitude(human), base, 1e-8)
+    ai.personalityAxes = { humanAttitude = 0.5 }
+    lu.assertAlmostEquals(ai:attitude(human), base - 0.15 * scale, 1e-8)
+    player.serverplayer:setState(fk.Player_Trust)
+    lu.assertAlmostEquals(ai:attitude(human), base + 0.05 * scale, 1e-8)
+  end)
+end
+
+function Testqiao_robot_ai:testHiddenHostilityThresholdDoesNotScaleSupport()
+  scenario(function(room, player, human, ally)
+    for _, actor in ipairs(room:getOtherPlayers(player)) do
+      if actor ~= ally then room:setPlayerProperty(actor, "kingdom", "unknown") end
+    end
+    human.serverplayer:setState(fk.Player_Online)
+    ally.serverplayer:setState(fk.Player_Online)
+    local ai = player.ai
+    -- No public opponent, so the unknown seats have no containment term.
+    ai.personalityAxes = { humanAttitude = -1, risk = -1 }
+    lu.assertAlmostEquals(ai:attitude(human), -0.30 - 0.35 * 0.60, 1e-8)
+    lu.assertAlmostEquals(ai:attitude(ally), 0.85, 1e-8)
+    ai.personalityAxes.risk = 1
+    lu.assertAlmostEquals(ai:attitude(human), -0.50 - 0.35, 1e-8)
+  end)
+end
+
 function Testqiao_robot_ai:testHiddenAndHumanAttitudeAdjustmentsStack()
   scenario(function(room, player, enemy, ally, hiddenHuman)
     local hidden = require "packages.qiao.pkg.qiao_mode.ai.hidden_targets"
@@ -1772,7 +1851,7 @@ function Testqiao_robot_ai:testHiddenAndHumanAttitudeAdjustmentsStack()
       hiddenHuman.serverplayer:setState(state)
       for _, attitude in ipairs({ -1, 0, 1 }) do
         ai.personalityAxes = { humanAttitude = attitude }
-        local adjustment = state == fk.Player_Robot and 0 or 0.20 * attitude - 0.05
+        local adjustment = state == fk.Player_Robot and 0 or 0.30 * attitude - 0.05
         local expected = base + adjustment
         lu.assertAlmostEquals(ai:attitude(hiddenHuman), expected, 1e-8)
         if expected > 0 then
@@ -1787,9 +1866,9 @@ function Testqiao_robot_ai:testHiddenAndHumanAttitudeAdjustmentsStack()
     -- The linear bias is independent of containment and human preference.
     for _, risk in ipairs({ -1, 0, 1 }) do
       ai.personalityAxes = { humanAttitude = -1, risk = risk }
-      lu.assertAlmostEquals(ai:attitude(hiddenHuman), base - 0.25 - 0.10 * risk, 1e-8)
+      lu.assertAlmostEquals(ai:attitude(hiddenHuman), base - 0.35 - 0.10 * risk, 1e-8)
       ai.personalityAxes = { humanAttitude = 1, risk = risk }
-      lu.assertAlmostEquals(ai:attitude(hiddenHuman), base + 0.15 - 0.10 * risk, 1e-8)
+      lu.assertAlmostEquals(ai:attitude(hiddenHuman), base + 0.25 - 0.10 * risk, 1e-8)
       lu.assertAlmostEquals(ai:attitude(enemy), -1, 1e-8)
     end
     lu.assertEquals(reply(player, "PlayCard", {}).targets, { enemy.id })
@@ -1806,8 +1885,12 @@ function Testqiao_robot_ai:testHiddenAndHumanAttitudeAdjustmentsStack()
     player.serverplayer:setState(fk.Player_Robot)
     ai.personalityAxes = { humanAttitude = 1, risk = -1 }
     lu.assertEquals(hidden.side(ai, hiddenHuman), "enemy")
-    lu.assertAlmostEquals(ai:attitude(hiddenHuman), -1.3, 1e-8)
+    lu.assertAlmostEquals(ai:attitude(hiddenHuman), -0.85, 1e-8)
     lu.assertNotNil(cards.attackValue(ai, duel, hiddenHuman))
+    ai.personalityAxes = { humanAttitude = 0, risk = -1 }
+    lu.assertAlmostEquals(ai:attitude(hiddenHuman), -1.15, 1e-8)
+    room.settings._mode[Locked.hostilityKey] = "qiao_hostility_crisis"
+    lu.assertAlmostEquals(ai:attitude(hiddenHuman), -1.50, 1e-8)
     lu.assertEquals(reply(player, "PlayCard", {}).targets, { hiddenHuman.id })
   end)
 end
@@ -3713,6 +3796,8 @@ function Testqiao_robot_ai:testDingjunUsesElementalSlashToHitTwoChainedEnemies()
     local skill = "qiao__skill_shu024_1"
     source.serverplayer:setState(fk.Player_Robot)
     actor.serverplayer:setState(fk.Player_Robot)
+    -- 接牌者的随机起手牌会改变还牌收益，此处只让其持有〖定军〗交来的两张牌。
+    actor:throwAllCards("h")
     room:handleAddLoseSkills(source, skill, nil, false, true)
     room:setPlayerProperty(source, "phase", Player.Draw)
     for _, other in ipairs(room.players) do

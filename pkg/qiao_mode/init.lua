@@ -84,6 +84,15 @@ Fk:loadTranslationTable {
   [":" .. Modes.twoVsTwo] = "四人分两方，座次随机，首位少一张初始手牌，末位多一张。",
   ["qiao_locked_human_vs_ai"] = "人机对抗",
   [":" .. Modes.humanVsAI] = "二至十人，真人与机器人分属不同势力，按人数分为两方或三方。",
+  ["qiao_ai_human_hostility"] = "AI对人仇恨度",
+  ["qiao_hostility_slight"] = "不痛不痒",
+  ["qiao_hostility_medium"] = "略微针对",
+  ["qiao_hostility_high"] = "仇视人类",
+  ["qiao_hostility_crisis"] = "智械危机",
+  ["help: qiao_hostility_slight"] = "机器人对真人的基础仇恨为 0.05。",
+  ["help: qiao_hostility_medium"] = "机器人对真人的基础仇恨为 0.15。",
+  ["help: qiao_hostility_high"] = "机器人对真人的基础仇恨为 0.30。",
+  ["help: qiao_hostility_crisis"] = "机器人对真人的基础仇恨为 0.50。",
   ["qiao_locked_battle_royal"] = "鏖战规则",
   ["help: qiao_locked_battle_royal"] = "开启后按国战人数和势力条件进入鏖战。",
   ["qiao_late_seat_compensation"] = "后置位补偿",
@@ -174,7 +183,7 @@ local Hermit = require "packages.qiao.pkg.qiao_yinshi.catalog"
 local function availableForPair(name, deputy, data)
   if not Hermit.canOccupy(name, deputy) then return false end
   local y = data and data.yinshi
-  return not y or not (y.pending or (y.removed and y.removed[name]) or (y.opening and y.opening.running))
+  return not y or not ((y.blocked and y.blocked[name]) or (y.removed and y.removed[name]) or (y.opening and y.opening.running))
 end
 
 if not Fk.choose_general_rule.qiao_heg_pair then

@@ -29,31 +29,28 @@ end
 
 local function canSlash(player, target)
   if target.dead or target:isRemoved() then return false end
-  local hand = player:getCardIds("h")
-  if #target:getCardIds("h") <= #hand then return false end
-  for _, id in ipairs(hand) do
+  if target:getHandcardNum() <= player:getHandcardNum() then return false end
+  -- “辎”等只参与转化，不计入双方的手牌数。
+  local materials = player:getHandlyIds()
+  for _, id in ipairs(materials) do
     if canUseIceSlash(player, target, { id }) then return true end
   end
   -- 两张材料会改变冰杀的花色，单张均不可用时仍可能有合法组合。
   -- 当前牌面与材料限制下，再增加材料不会产生新的花色或解除对子集中的禁用。
-  for i, id in ipairs(hand) do
-    for j = i + 1, #hand do
-      if canUseIceSlash(player, target, { id, hand[j] }) then return true end
+  for i, id in ipairs(materials) do
+    for j = i + 1, #materials do
+      if canUseIceSlash(player, target, { id, materials[j] }) then return true end
     end
   end
   return false
 end
 
-local function canDraw(player)
-  return lostHp(player) > #player:getCardIds("h")
-end
-
 local function validMaterials(player, cards)
   if cards == nil or #cards == 0 then return false end
-  local hand = player:getCardIds("h")
+  local materials = player:getHandlyIds()
   local seen = {}
   for _, id in ipairs(cards) do
-    if seen[id] or not table.contains(hand, id) then return false end
+    if seen[id] or not table.contains(materials, id) then return false end
     seen[id] = true
   end
   return true
@@ -65,14 +62,13 @@ skill:addEffect(fk.EventPhaseStart, {
     return target ~= nil and not target.dead and not player.dead
       and target.phase == Player.Finish
       and player:hasSkill(skill.name)
-      and (canSlash(player, target) or canDraw(player))
   end,
   on_cost = function(self, event, target, player, data)
     local room = player.room
     local choices = {}
     if canSlash(player, target) then table.insert(choices, SLASH) end
-    if canDraw(player) then table.insert(choices, DRAW) end
-    if #choices == 0 then return false end
+    -- 补至可执行，即使无需摸牌。
+    table.insert(choices, DRAW)
     local choice = Selection.askOption(room, player, {
       choices = choices,
       all_choices = { SLASH, DRAW },
@@ -80,15 +76,18 @@ skill:addEffect(fk.EventPhaseStart, {
       skill_name = skill.name,
       prompt = "#qiao__skill_jin010_1-choice::" .. target.id,
     })
-    if choice == DRAW and canDraw(player) then
+    if choice == DRAW then
       event:setCostData(self, { choice = DRAW })
       return true
     end
     if choice ~= SLASH or not canSlash(player, target) then return false end
 
+    local materials = player:getHandlyIds()
     local cards = room:askToCards(player, {
       min_num = 1,
-      max_num = #player:getCardIds("h"),
+      max_num = #materials,
+      expand_pile = player:getHandlyIds(false),
+      pattern = Selection.cardPattern(materials),
       skill_name = skill.name,
       prompt = "#qiao__skill_jin010_1-cards:" .. target.id,
       cancelable = true,
@@ -104,7 +103,8 @@ skill:addEffect(fk.EventPhaseStart, {
     if cost.choice == DRAW then
       local need = lostHp(player) - #player:getCardIds("h")
       if need > 0 then player:drawCards(need, skill.name) end
-    elseif canSlash(player, target) and validMaterials(player, cost.cards) then
+    elseif target:getHandcardNum() > player:getHandcardNum() and validMaterials(player, cost.cards)
+      and canUseIceSlash(player, target, cost.cards) then
       C.useVirtualCard(player.room, player, ICE, cost.cards, { target }, skill.name, nil,
         nil, C.explicit({}, { names = { ICE }, min_targets = 1, max_targets = 1 }))
     end

@@ -154,6 +154,13 @@ function Testqiao_jin_resources:testTairanRecordsAndSettlesAtTurnEnd()
   lu.assertNotNil(status, "泰然应显示待结算状态")
   lu.assertEquals(status.value, "回1摸1")
 
+  -- 进入结束阶段本身不能结算〖泰然〗，仍须等到回合结束前。
+  inRoom(function()
+    p.phase = Player.Finish
+    room.logic:trigger(fk.EventPhaseStart, p, PhaseData:new { who = p, phase = Player.Finish })
+  end)
+  lu.assertEquals(p.hp, p.maxHp - 1)
+  lu.assertEquals(#p:getCardIds("h"), 0)
   triggerTurnEnd(room, p)
   lu.assertEquals(p.hp, p.maxHp)
   lu.assertEquals(#p:getCardIds("h"), 1)
@@ -177,7 +184,7 @@ function Testqiao_jin_resources:testTairanTwoRecordsSettleSeparatelyAfterSkillLo
   lu.assertEquals(#p:getTableMark("qiao_jin002_1_records-turn"), 2)
   lu.assertEquals(p.hp, p.maxHp - 2)
 
-  -- 后续不得依赖当前仍有泰然。
+  -- 不经过结束阶段，直接触发回合结束。两份记录均不依赖当前仍有〖泰然〗。
   local jingce = "qiao__skill_wei032_1"
   inRoom(function()
     room:handleAddLoseSkills(p, "-" .. TAIRAN, nil, false, true)
@@ -437,6 +444,78 @@ function Testqiao_jin_resources:testShiduWinsThenGivesHalfCurrentHand()
   lu.assertEquals(#p:getCardIds("h"), 1)
   lu.assertEquals(#target:getCardIds("h"), 1)
   lu.assertTrue(table.contains(target:getCardIds("h"), high[2]))
+end
+
+function Testqiao_jin_resources:testShiduReturnsToOpponentAfterWanwei()
+  local room = prepare()
+  local hui, target, bian = p1(), p2(), p3()
+  install(room, hui, "qiao_heg__jin008")
+  install(room, target, "qiao_test__wei_1", "qiao_test__wei_2", "wei")
+  install(room, bian, "qiao_heg__wei022", "qiao_test__wei_2", "wei")
+  local mine = setHand(room, hui, { { "jink", Card.Spade, 13 }, { "peach" } })
+  local theirs = setHand(room, target, { { "slash", Card.Spade, 2 }, { "jink" }, { "slash" } })
+  local replacement = setHand(room, bian, { { "jink" } })[1]
+  FkTest.setNextReplies(hui, { FkTest.ReplyChooseCards({ mine[1] }), FkTest.ReplyChooseCards({ mine[2] }) })
+  FkTest.setNextReplies(target, { FkTest.ReplyChooseCards({ theirs[1] }) })
+  FkTest.setNextReplies(bian, { FkTest.ReplyChooseCards({ replacement }) })
+  inRoom(function()
+    room.current = hui
+    room:handleUseCardReply(hui, FkTest.ReplyUseSkill(SHIDU, { target }, {}))
+  end)
+  lu.assertIs(room:getCardOwner(replacement), hui)
+  lu.assertItemsEquals(target:getCardIds("h"), { theirs[2], theirs[3], mine[2] })
+  lu.assertEquals(hui:getCardIds("h"), { replacement })
+  lu.assertTrue(bian:isKongcheng())
+end
+
+function Testqiao_jin_resources:testShiduWinAgainstLastHandCardSkipsReturn()
+  local room = prepare()
+  local p, target = p1(), p2()
+  install(room, p, "qiao_heg__jin008")
+  local mine = setHand(room, p, {
+    { "jink", Card.Spade, 13 }, { "peach" }, { "jink" }, { "slash" }, { "jink" },
+  })
+  local theirs = setHand(room, target, { { "slash", Card.Spade, 2 } })
+  FkTest.setNextReplies(p, { FkTest.ReplyChooseCards({ mine[1] }) })
+  FkTest.setNextReplies(target, { FkTest.ReplyChooseCards({ theirs[1] }) })
+  inRoom(function()
+    room.current = p
+    room:handleUseCardReply(p, FkTest.ReplyUseSkill(SHIDU, { target }, {}))
+  end)
+  lu.assertEquals(#p:getCardIds("h"), 4)
+  lu.assertEquals(#target:getCardIds("h"), 0)
+end
+
+function Testqiao_jin_resources:testShiduNoReturnWhenGainIsPrevented()
+  local room = prepare()
+  local p, target = p1(), p2()
+  install(room, p, "qiao_heg__jin008")
+  local mine = setHand(room, p, { { "jink", Card.Spade, 13 }, { "peach" }, { "jink" } })
+  local theirs = setHand(room, target, { { "slash", Card.Spade, 2 }, { "jink" } })
+  local blocked = false
+  local probe = fk.CreateSkill { name = "#qiao_shidu_test_prevent_gain" }
+  probe:addEffect(fk.BeforeCardsMove, {
+    global = true,
+    can_refresh = function(self, event, who, observer) return observer == p end,
+    on_refresh = function(self, event, who, observer, data)
+      for _, move in ipairs(data) do
+        if move.skillName == SHIDU and move.moveReason == fk.ReasonPrey and move.to == p then
+          move.moveInfo = {}
+          blocked = true
+        end
+      end
+    end,
+  })
+  FkTest.setNextReplies(p, { FkTest.ReplyChooseCards({ mine[1] }) })
+  FkTest.setNextReplies(target, { FkTest.ReplyChooseCards({ theirs[1] }) })
+  inRoom(function()
+    room.current = p
+    room:addSkill(probe:createSkill())
+    room:handleUseCardReply(p, FkTest.ReplyUseSkill(SHIDU, { target }, {}))
+  end)
+  lu.assertTrue(blocked)
+  lu.assertEquals(#p:getCardIds("h"), 2)
+  lu.assertEquals(target:getCardIds("h"), { theirs[2] })
 end
 
 function Testqiao_jin_resources:testShiduTieDoesNotGainHand()

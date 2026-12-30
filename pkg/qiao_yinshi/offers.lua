@@ -49,7 +49,7 @@ function M.release(room, player)
 end
 
 function M.canPair(player, state)
-  return Selection.firstLegalPair(player.room, state.offers[player], state.kingdom, player)
+  return Selection.defaultPair(player.room, state.offers[player], state.kingdom, player)
 end
 
 -- 只移去发动的隐士。被消耗的格子保留在原位置，用于更新客户端图案；
@@ -57,6 +57,7 @@ end
 function M.consume(player, state, name)
   if not Hermit.code(name) or not table.removeOne(state.offers[player], name) then return false end
   state.removed[name] = true
+  if state.spent then state.spent[name] = true end
   return true
 end
 
@@ -68,22 +69,33 @@ local function replace(player, state, removing, replacements)
   end
 end
 
-function M.decline(player, state)
+-- 只替换有效的备选位置。换下的实体牌留作本席预留牌，调试副本直接消失。
+function M.assign(player, state, original, name)
   local room, list = player.room, state.offers[player]
-  local invalid = table.filter(list, function(name)
-    return not Hermit.code(name) and not Guest.factionsOf(room, name)
-  end)
-  if #invalid > 0 then
-    M.release(room, player)
-    local deck = table.simpleClone(room.general_pile)
-    room:shuffleTable(deck)
-    local replacements = Selection.replacements(room, list, invalid, player, state.kingdom)
-      or table.slice(deck, 1, #invalid + 1)
-    if #replacements < #invalid then return false end
-    replace(player, state, invalid, replacements)
-    Hermit.returnUnused(room, invalid)
+  if not state.copies or not Selection.freeAssign(room) or not Selection.validFreeGeneral(name)
+    or state.removed[name] or state.spent[name] then return false end
+  local index = table.indexOf(list, original)
+  if index < 1 then return false end
+  local other = table.indexOf(list, name)
+  if other > 0 then
+    list[index], list[other] = name, original
+    return true
   end
-  state.pending = false
+
+  room.qiaoYinshiReserves = room.qiaoYinshiReserves or {}
+  local saved = room.qiaoYinshiReserves[player] or {}
+  room.qiaoYinshiReserves[player] = saved
+  if not Hermit.code(original) and not state.copies[original] then table.insert(saved, original) end
+  state.copies[original], state.copies[name] = nil, nil
+  if not Hermit.code(name) and not table.removeOne(saved, name) then
+    if table.contains(room.general_pile, name) or table.contains(room:getTag(Hermit.reserveKey) or {}, name) then
+      Hermit.take(room, name)
+    else
+      state.copies[name] = true
+    end
+  end
+  list[index] = name
+  state.failed[name] = nil
   return true
 end
 
@@ -115,7 +127,10 @@ local function reforgePlan(player, state, list, pool)
   local replacement = Selection.replacements(room, {}, slots, player, state.kingdom, false, pool)
   if not replacement then
     -- 极小将池可能没有整框替换量，保留原框中的普通牌，再从可用牌中补成一组。
-    local keep = table.filter(list, function(name) return not Hermit.code(name) end)
+    local keep = table.filter(list, function(name)
+      -- 重铸会移去未发动的嵇康，不能把无合法势力的牌带回普通选将框。
+      return not Hermit.code(name) and Guest.factionsOf(room, name, player) ~= nil
+    end)
     for _, n in ipairs({ 1, 2 }) do
       local required = table.slice(slots, 1, n + 1)
       local fill = Selection.replacements(room, keep, required, player, state.kingdom, false, pool)
@@ -148,13 +163,7 @@ function M.humin(player, state, names)
   local reserve
   if not replacements or #names == 0 then
     -- 预留牌仍属于本框。先在副本上连同它们试算，失败时保留原候选和预留牌。
-    local pool = table.simpleClone(Hermit.pool(room, player))
-    local saved = room.qiaoYinshiReserves and room.qiaoYinshiReserves[player] or {}
-    for _, name in ipairs(saved) do
-      if Hermit.renwo(player) or not table.contains(room.disabled_generals, name) then
-        table.insertIfNeed(pool, name)
-      end
-    end
+    local pool = Hermit.personalPool(player)
     replacements = Selection.replacements(room, list, names, player, state.kingdom, true, pool)
     if not replacements then return false end
     local nextList = table.filter(list, function(name)
@@ -164,7 +173,7 @@ function M.humin(player, state, names)
       table.insert(nextList, name)
       table.removeOne(pool, name)
     end
-    if not Selection.firstLegalPair(room, nextList, state.kingdom, player) then
+    if not Selection.defaultPair(room, nextList, state.kingdom, player) then
       local plan = reforgePlan(player, state, nextList, pool)
       if not plan then return false end
       -- 其他席位也能同时重抽。在本席重铸或超时前保住需要的补牌。
@@ -179,13 +188,13 @@ function M.humin(player, state, names)
     room.qiaoYinshiReserves = room.qiaoYinshiReserves or {}
     room.qiaoYinshiReserves[player] = reserve
   end
-  if #names > 0 then Discard.add(room, names) end
+  if #names > 0 then Discard.add(room, Hermit.physical(state, names)) end
   return true
 end
 
 -- 只有确实无合法组合时才展示、重铸；通常用掉隐士不会补位。
 function M.reforge(player, state)
-  if state.pending or M.canPair(player, state) then return false end
+  if M.canPair(player, state) then return false end
   local room, list = player.room, state.offers[player]
   M.release(room, player)
   local replacement = reforgePlan(player, state, list)
@@ -195,7 +204,7 @@ function M.reforge(player, state)
   local discarded = table.filter(list, function(name)
     return not Hermit.code(name) and not table.contains(replacement, name)
   end)
-  Discard.add(room, discarded)
+  Discard.add(room, Hermit.physical(state, discarded))
   for _, name in ipairs(replacement) do Hermit.take(room, name) end
   state.offers[player] = replacement
   -- 通常仅替换活跃格；若仅剩一格仍凑不成双将，借用一个已移去的空格。
@@ -205,8 +214,8 @@ function M.reforge(player, state)
       state.removed[name] = nil
       vacancies = vacancies - 1
     elseif vacancies < 0 and not state.removed[name] and not table.contains(replacement, name) then
-      -- 将池只能凑回较少的候选时，保留灰掉的空位，不能再从这里选择旧牌。
-      state.removed[name] = true
+      -- 同样禁选，但区别于 consume 写入的 true，重铸空位不能显示「已发动」。
+      state.removed[name] = "reforge"
       vacancies = vacancies + 1
     end
   end

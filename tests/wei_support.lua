@@ -4,6 +4,7 @@
 -- 此前已定向运行本文件（真实伤害/翻面/请求入口，无 mock）：
 --   python scripts/test.py --file tests/wei_support.lua --timeout 180
 local support = __dofile("../../../tests/support/hegemony.lua")
+local skill_test = __dofile("../../../tests/support/skill_test.lua")
 local O = require "packages.qiao.pkg.qiao_mode.rules.only_as"
 
 local CHIZHONG = "qiao__skill_wei003_2"
@@ -187,6 +188,33 @@ function Testqiao_wei_support:testChizhongCanCancelAndDistributesExactExcess()
   lu.assertEquals(p(1):usedSkillTimes(CHIZHONG, Player.HistoryTurn), 1)
 end
 
+function Testqiao_wei_support:testTuxiPaysDrawCostBeforeChoosingCard()
+  local room, liao, target = FkTest.room, p(1), p(2)
+  grant(liao, TUXI)
+  setHand(room, liao, {})
+  -- 留两张手牌，确保取得前会发出选牌请求。
+  local cards = setHand(room, target, {
+    { "qiao__jink", Card.Heart, 2 }, { "qiao__peach", Card.Diamond, 3 },
+  })
+  local data = DrawNCardsData:new { who = liao, reason = "game_rule", phase = Player.Draw, n = 2 }
+  FkTest.setNextReplies(liao, { "" })
+  inRoom(function() room.logic:trigger(fk.DrawNCards, liao, data) end)
+  lu.assertEquals(data.n, 2)
+  lu.assertEquals(#target:getCardIds("h"), 2)
+
+  local countAtChoice
+  FkTest.setRoomBreakpoint(liao, "AskForCardChosen", function(request)
+    if request[1] == target and request[2] == "h" then countAtChoice = data.n end
+    return false
+  end)
+  FkTest.setNextReplies(liao, { FkTest.ReplyChoosePlayer({ target }), cards[1], "" })
+  inRoom(function() room.logic:trigger(fk.DrawNCards, liao, data) end)
+  lu.assertEquals(countAtChoice, 1, "选择要获得的手牌时，应已扣减额定摸牌数")
+  lu.assertEquals(data.n, 1)
+  lu.assertEquals(liao:getCardIds("h"), { cards[1] })
+  lu.assertFalse(O.isForbidden(liao, Fk:getCardById(cards[1])), "未展示不产生限制")
+end
+
 -- 突袭：少摸等量张并获得手牌；展示后仅当杀，失技能不撤销 -----------------
 function Testqiao_wei_support:testTuxiDrawReductionAndTurnRestriction()
   local room = FkTest.room
@@ -225,6 +253,82 @@ function Testqiao_wei_support:testTuxiDrawReductionAndTurnRestriction()
   lu.assertTrue(p(1):hasSkill(TUXI_STATE), "失去突袭不应移除已建立的回合状态")
   lu.assertTrue(O.isForbidden(p(1), Fk:getCardById(c2)))
   lu.assertTrue(table.contains(O.availableTargets(room, p(1), c2, "use"), "qiao__slash"))
+end
+
+local function checkTuxiWanwei(leaveDuringShow)
+  local room, liao, target, bian = FkTest.room, p(1), p(2), p(3)
+  inRoom(function()
+    skill_test.installDualGenerals(room, liao, {
+      main = "qiao_test__qun_1", deputy = "qiao_test__qun_2", kingdom = "qun",
+    })
+  end)
+  grant(liao, TUXI)
+  grant(bian, "qiao__skill_wei022_1")
+  setHand(room, liao, {})
+  local original = setHand(room, target, { { "qiao__jink", Card.Heart, 2 } })[1]
+  local peach = setHand(room, bian, { { "qiao__peach", Card.Diamond, 3 } })[1]
+  local data = DrawNCardsData:new { who = liao, reason = "game_rule", phase = Player.Draw, n = 2 }
+  local asked, shown = false, {}
+  FkTest.setRoomBreakpoint(liao, "AskForSkillInvoke", function(request)
+    if request[2] == "#" .. TUXI .. "-reveal" then asked = true end
+    return false
+  end)
+  FkTest.setNextReplies(liao, { FkTest.ReplyChoosePlayer({ target }), original, "1" })
+  FkTest.setNextReplies(bian, { FkTest.ReplyChooseCards({ peach }) })
+  inRoom(function()
+    local show = room.showCards
+    function room:showCards(ids, from, ...)
+      show(self, ids, from, ...)
+      if from ~= liao then return end
+      shown = table.simpleClone(ids)
+      if leaveDuringShow then
+        self:moveCardTo(peach, Card.DiscardPile, nil, fk.ReasonJustMove, "test")
+        self:obtainCard(liao, peach, false, fk.ReasonJustMove)
+      end
+    end
+    room.logic:trigger(fk.DrawNCards, liao, data)
+    room.showCards = show
+  end)
+  lu.assertEquals(data.n, 1)
+  lu.assertEquals(target:getCardIds("h"), { original })
+  lu.assertEquals(liao:getCardIds("h"), { peach })
+  lu.assertTrue(asked)
+  lu.assertEquals(shown, { peach })
+  lu.assertEquals(O.isForbidden(liao, Fk:getCardById(peach)), not leaveDuringShow)
+  for _, mode in ipairs({ "use", "response" }) do
+    lu.assertEquals(table.contains(O.availableTargets(room, liao, peach, mode), "qiao__slash"), not leaveDuringShow)
+  end
+end
+
+function Testqiao_wei_support:testTuxiShowsWanweiReplacement()
+  checkTuxiWanwei(false)
+end
+
+function Testqiao_wei_support:testTuxiWanweiReplacementLeavesAndReturnsDuringShow()
+  checkTuxiWanwei(true)
+end
+
+function Testqiao_wei_support:testTuxiShownCardInWoodenOx()
+  local room, liao = FkTest.room, p(1)
+  local jink, peach = tuxiDraw(room)
+  grant(liao, "qiao__wooden_ox_skill")
+  inRoom(function()
+    liao:addToPile("$sa_carriage", peach, false, "qiao__wooden_ox_skill")
+  end)
+  lu.assertFalse(table.contains(liao:getCardIds("h"), peach))
+  lu.assertTrue(table.contains(liao:getHandlyIds(true), peach))
+  local function checkRestrictionEnded()
+    lu.assertFalse(O.isForbidden(liao, Fk:getCardById(peach)))
+    for _, mode in ipairs({ "use", "response" }) do
+      lu.assertFalse(table.contains(O.availableTargets(room, liao, peach, mode), "qiao__slash"))
+      lu.assertTrue(table.contains(O.availableTargets(room, liao, jink, mode), "qiao__slash"))
+    end
+    lu.assertTrue(O.isForbidden(liao, Fk:getCardById(jink)))
+  end
+  checkRestrictionEnded()
+  inRoom(function() room:obtainCard(liao, peach, false, fk.ReasonJustMove) end)
+  lu.assertTrue(table.contains(liao:getCardIds("h"), peach))
+  checkRestrictionEnded()
 end
 
 -- 突袭：真实客户端 PlayCard / 响应 handler 的入口、材料与虚拟杀 -------------
@@ -382,7 +486,7 @@ function Testqiao_wei_support:testTuxiStateHintClearsOnLeaveAndTurnEnd()
   end)
   lu.assertEquals(markOf(c2), 0, "离手后应清理提示")
 
-  -- 展示期间被移出的牌不得在 stamp 时补回提示（来源仍含该牌但已不在合法牌区）。
+  -- 已经离手的牌不得在 stamp 时补回提示。
   local resent = 0
   inRoom(function()
     local original = room.doBroadcastNotify
@@ -411,10 +515,53 @@ function Testqiao_wei_support:testTuxiStateHintClearsOnLeaveAndTurnEnd()
   end)
   lu.assertFalse(p1:hasSkill(TUXI_STATE), "回合结束应移除突袭状态")
   lu.assertEquals(markOf(c3), 0, "回合结束应清理剩余提示")
+  lu.assertFalse(O.isForbidden(p1, Fk:getCardById(c3)))
+  lu.assertFalse(table.contains(O.availableTargets(room, p1, c3, "use"), "qiao__slash"))
   lu.assertEquals(ended, 1)
 end
 
+function Testqiao_wei_support:testTuxiExpiresOnInterruptedTurn()
+  local room, liao = FkTest.room, p(1)
+  local jink, peach = tuxiDraw(room)
+  lu.assertTrue(O.isForbidden(liao, Fk:getCardById(jink)))
+  lu.assertTrue(table.contains(O.availableTargets(room, liao, peach, "response"), "qiao__slash"))
+
+  -- Turn:clear 在回合中断时只执行刷新。下一回合开始前，两项效果都应已失效。
+  inRoom(function() room.logic:trigger(fk.TurnEnd, liao, {}, true) end)
+  lu.assertFalse(liao:hasSkill(TUXI_STATE))
+  for _, id in ipairs({ jink, peach }) do
+    lu.assertEquals(markOf(id), 0)
+    lu.assertFalse(O.isForbidden(liao, Fk:getCardById(id)))
+    for _, mode in ipairs({ "use", "response" }) do
+      lu.assertFalse(table.contains(O.availableTargets(room, liao, id, mode), "qiao__slash"))
+    end
+  end
+end
+
 -- 放逐：叠置并摸2，足额弃4平置，牌名字数>7失去体力；不足4不进入弃牌分支 --
+function Testqiao_wei_support:testFangzhuCountsOnlyMovedCardsButStillFlattens()
+  local r, owner, to = FkTest.room, p(1), p(2)
+  grant(owner, FANGZHU)
+  grant(to, "qiao__skill_shu007_2")
+  local ids = setHand(r, to, {
+    { "qiao__duel", Card.Spade, 1 }, { "qiao__duel", Card.Heart, 2 }, { "qiao__duel", Card.Club, 3 },
+  })
+  local sword, hp = nil, to.hp
+  inRoom(function()
+    sword = r:printCard("qiao__qinggang_sword", Card.Club, 5).id
+    r:moveCardTo(sword, Card.PlayerEquip, to, fk.ReasonPut)
+  end)
+  FkTest.setNextReplies(owner, { FkTest.ReplyChoosePlayer({ to }) })
+  FkTest.setNextReplies(to, {
+    FkTest.ReplyDiscard({ ids[1], ids[2], ids[3], sword }), FkTest.ReplyChooseCards({ sword }),
+  })
+  inRoom(function() r:damage { from = p(3), to = owner, damage = 1 } end)
+  for _, id in ipairs(ids) do lu.assertEquals(r:getCardArea(id), Card.DiscardPile) end
+  lu.assertEquals(r:getCardArea(sword), Card.PlayerEquip)
+  lu.assertTrue(to.faceup)
+  lu.assertEquals(to.hp, hp) -- 实际弃置三张【决斗】，共六字。
+end
+
 function Testqiao_wei_support:testFangzhuStackDrawDiscardAndHpLoss()
   local room = FkTest.room
   grant(p(1), FANGZHU)

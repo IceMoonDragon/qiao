@@ -148,6 +148,18 @@ function Testqiao_wei_damage:testJianxiongDrawThenDiscardForDamageCard()
   lu.assertEquals(p(1):usedSkillTimes(JIANXIONG, Player.HistoryGame), 1)
 end
 
+function Testqiao_wei_damage:testJianxiongMayDiscardWithoutDamageCard()
+  local room, cao = FkTest.room, p(1)
+  local discard = setHand(room, cao, { { "qiao__peach" } })[1]
+  grant(cao, JIANXIONG)
+  FkTest.setNextReplies(cao, { "1", FkTest.ReplyDiscard({ discard }) })
+  inRoom(function()
+    room:damage { from = p(2), to = cao, damage = 1 }
+  end)
+  lu.assertEquals(room:getCardArea(discard), Card.DiscardPile)
+  lu.assertEquals(cao:getHandcardNum(), 1)
+end
+
 function Testqiao_wei_damage:testJianxiongReceivesDianhouFromConvertedSlash()
   local room, cao, source = FkTest.room, p(1), p(2)
   local discard = setHand(room, cao, { { "qiao__peach" } })[1]
@@ -256,6 +268,31 @@ function Testqiao_wei_damage:testGanglieRedAndBlackBranches()
   lu.assertEquals(room:getCardArea(victim), Card.DiscardPile)
 end
 
+function Testqiao_wei_damage:testGanglieJudgesWithoutSource()
+  local room, dun = FkTest.room, p(1)
+  grant(dun, GANGLIE)
+  local judge = seedDrawPile(room, { { "qiao__peach", Card.Heart, 2 } })[1]
+  FkTest.setNextReplies(dun, { "1" })
+  inRoom(function()
+    room:damage { to = dun, damage = 1 }
+  end)
+  lu.assertEquals(dun:usedSkillTimes(GANGLIE, Player.HistoryGame), 1)
+  lu.assertEquals(room:getCardArea(judge), Card.DiscardPile)
+end
+
+function Testqiao_wei_damage:testGanglieJudgesPerPoint()
+  local room, dun, source = FkTest.room, p(1), p(2)
+  grant(dun, GANGLIE)
+  local hp = source.hp
+  seedDrawPile(room, { { "qiao__peach", Card.Heart, 2 }, { "qiao__peach", Card.Heart, 3 } })
+  FkTest.setNextReplies(dun, { "1", "1" })
+  inRoom(function()
+    room:damage { from = source, to = dun, damage = 2 }
+  end)
+  lu.assertEquals(dun:usedSkillTimes(GANGLIE, Player.HistoryGame), 2)
+  lu.assertEquals(source.hp, hp - 2)
+end
+
 -- 裸衣：摸牌阶段结束弃牌，失去技能后本回合加伤仍有效 --------------------
 function Testqiao_wei_damage:testLuoyiBonusSurvivesSkillLoss()
   local room = FkTest.room
@@ -283,7 +320,7 @@ function Testqiao_wei_damage:testLuoyiBonusSurvivesSkillLoss()
   lu.assertEquals(p(2).hp, hp2 - 2)
 end
 
-function Testqiao_wei_damage:testLuoyiDisplaysEachActivation()
+function Testqiao_wei_damage:testLuoyiEachActivationAddsDamageAndDisplaysOneLabel()
   local room = FkTest.room
   local player = p(1)
   local ids = setHand(room, player, {
@@ -301,7 +338,59 @@ function Testqiao_wei_damage:testLuoyiDisplaysEachActivation()
     lu.assertEquals(label.value, "")
     lu.assertFalse(label.parameterized)
   end
-  lu.assertEquals(player:getMark(SkillStatus.luoyi), 1)
+  local attacks = setHand(room, player, {
+    { "qiao__slash", Card.Spade, 5 }, { "qiao__duel", Card.Club, 6 },
+  })
+  for i, id in ipairs(attacks) do
+    local victim = p(i + 1)
+    setHand(room, victim, {})
+    local hp = victim.hp
+    inRoom(function()
+      room:useCard { from = player, tos = { victim }, card = Fk:getCardById(id) }
+    end)
+    lu.assertEquals(victim.hp, hp - 3, "两次裸衣均应对本回合的每次伤害生效")
+  end
+  lu.assertEquals(player:getMark(SkillStatus.luoyi), 2)
+end
+
+function Testqiao_wei_damage:testYimieCanResolveBetweenTwoLuoyiBonuses()
+  local room, player, victim = FkTest.room, p(1), p(2)
+  local yimie = "qiao__skill_jin002_2"
+  grant(player, LUOYI)
+  grant(player, yimie)
+  local ids = setHand(room, player, {
+    { "qiao__peach", Card.Heart, 2 }, { "qiao__jink", Card.Club, 4 },
+    { "qiao__slash", Card.Spade, 5 },
+  })
+  setHand(room, victim, {})
+  for i = 1, 2 do
+    FkTest.setNextReplies(player, { FkTest.ReplyDiscard({ ids[i] }) })
+    triggerPhase(room, player, Player.Draw, fk.EventPhaseEnd)
+  end
+  local orders = 0
+  skill_test.withSkillRequests(room, "trigger", {
+    askToChoices = function(_, who, params)
+      lu.assertIs(who, player)
+      orders = orders + 1
+      local want = orders == 1 and "裸衣" or "夷灭"
+      local chosen = table.find(params.choices, function(choice)
+        return Fk:translate(choice):find(want, 1, true) or choice:find(orders == 1 and LUOYI or yimie, 1, true)
+      end)
+      assert(chosen, table.concat(params.choices, ","))
+      return { chosen }
+    end,
+  }, function()
+    skill_test.withSkillRequests(room, yimie, {
+      askToSkillInvoke = function() return true end,
+    }, function()
+      inRoom(function()
+        victim.maxHp, victim.hp = 8, 8
+        room:useCard { from = player, tos = { victim }, card = Fk:getCardById(ids[3]) }
+      end)
+    end)
+  end)
+  lu.assertEquals(orders, 2)
+  lu.assertEquals(victim.hp, 3, "伤害值应为（1+1）×2+1")
 end
 
 -- 裸衣：取消唯一弃牌请求即不发动；请求提示写明消耗与加伤 -----------------
@@ -389,7 +478,19 @@ function Testqiao_wei_damage:testYijiOneEventTwoGives()
   lu.assertEquals(p(1):usedSkillTimes(YIJI, Player.HistoryGame), 1)
 end
 
--- 节命：同一次2点伤害按点数逐次调度两次 ---------------------------------
+-- 节命：已达上限仍可补至，同一次伤害逐点调度。
+function Testqiao_wei_damage:testJiemingCanChoosePlayerAboveDrawLimit()
+  local room, user, target = FkTest.room, p(1), p(2)
+  grant(user, JIEMING)
+  local specs = {}
+  for i = 1, 6 do table.insert(specs, { "qiao__slash", Card.Spade, i }) end
+  local cards = setHand(room, target, specs)
+  FkTest.setNextReplies(user, { FkTest.ReplyChoosePlayer({ target }) })
+  inRoom(function() room:damage { from = p(8), to = user, damage = 1 } end)
+  lu.assertEquals(user:usedSkillTimes(JIEMING, Player.HistoryGame), 1)
+  lu.assertItemsEquals(target:getCardIds("h"), cards)
+end
+
 function Testqiao_wei_damage:testJiemingStillChoosesFullTargetsForEachPoint()
   local room, asked = FkTest.room, 0
   grant(p(1), JIEMING)

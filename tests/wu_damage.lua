@@ -715,6 +715,12 @@ function Testqiao_wu_damage:testHanzhanTakesAllTiedHighestSlash()
   FkTest.setNextReplies(p(2), { FkTest.ReplyChooseCards({ theirs }) })
   activate(room, p(1), TIANYI, { p(2) }, {})
 
+  local batches = room.logic:getEventsOfScope(GameEvent.MoveCards, 2, function(e)
+    return table.find(e.data, function(move)
+      return move.skillName == HANZHAN and move.toArea == Card.PlayerHand
+    end) ~= nil
+  end, Player.HistoryGame)
+  lu.assertEquals(#batches, 1)
   lu.assertTrue(table.contains(p(1):getCardIds(Player.Hand), mine))
   lu.assertTrue(table.contains(p(1):getCardIds(Player.Hand), theirs))
   lu.assertEquals(p(1):usedSkillTimes(HANZHAN, Player.HistoryGame), 1)
@@ -1108,6 +1114,29 @@ function Testqiao_wu_damage:testDimengClientAllowsZeroDiff()
 end
 
 -- 锦帆军：弃置他人牌后按颜色弃牌并摸两张，颜色次数记录 ------------------
+function Testqiao_wu_damage:testJinfanjunCardText()
+  lu.assertEquals(Fk:translate(":" .. JINFANJUN),
+    "每回合每颜色限一次，你弃置任意角色的牌后，你可以弃置一张其中包含的颜色的牌，然后摸两张牌。")
+end
+
+function Testqiao_wu_damage:testJinfanjunUsesColorEvenWhenDiscardPrevented()
+  local r, owner = FkTest.room, p(1)
+  grant(owner, JINFANJUN)
+  grant(owner, "qiao__skill_shu007_2")
+  setHand(r, owner, {})
+  local sword
+  inRoom(function()
+    sword = r:printCard("qiao__qinggang_sword", Card.Heart, 5).id
+    r:moveCardTo(sword, Card.PlayerEquip, owner, fk.ReasonPut)
+  end)
+  local victim = setHand(r, p(2), { { "qiao__slash", Card.Diamond, 3 } })[1]
+  FkTest.setNextReplies(owner, { FkTest.ReplyDiscard({ sword }), FkTest.ReplyChooseCards({ sword }) })
+  inRoom(function() r:throwCard({ victim }, "test", p(2), owner) end)
+  lu.assertEquals(r:getCardArea(sword), Card.PlayerEquip)
+  lu.assertEquals(owner:getMark("qiao__retinue_skill_jinfanjun_red-turn"), 1)
+  lu.assertEquals(owner:getHandcardNum(), 2)
+end
+
 function Testqiao_wu_damage:testJinfanjunDiscardsColorThenDraws()
   local room = FkTest.room
   grant(p(1), JINFANJUN)
@@ -1122,6 +1151,40 @@ function Testqiao_wu_damage:testJinfanjunDiscardsColorThenDraws()
   lu.assertEquals(#p(1):getCardIds(Player.Hand), 2)
   lu.assertEquals(p(1):getMark("qiao__retinue_skill_jinfanjun_red-turn"), 1)
   lu.assertEquals(p(1):getMark("qiao__retinue_skill_jinfanjun_black-turn"), 0)
+end
+
+function Testqiao_wu_damage:testJinfanjunRecognizesRedirectedDiscardColor()
+  local room = FkTest.room
+  grant(p(1), JINFANJUN)
+  local cost = setHand(room, p(1), { { "qiao__jink", Card.Heart, 2 } })[1]
+  local trick = setHand(room, p(2), { { "qiao__strengthen_state", Card.Heart, 1 } })[1]
+  FkTest.setNextReplies(p(1), { FkTest.ReplyDiscard({ cost }) })
+  inRoom(function() room:throwCard({ trick }, "test", p(2), p(1)) end)
+  lu.assertEquals(room:getCardArea(trick), Card.Void)
+  lu.assertEquals(room:getCardArea(cost), Card.DiscardPile)
+  lu.assertEquals(p(1):getHandcardNum(), 2)
+end
+
+function Testqiao_wu_damage:testQuaxiaoNeverComparesCardsAcrossTurns()
+  local room, user, common = FkTest.room, p(1), p(2)
+  grant(user, QUAXIAO)
+  local asks = 0
+  skill_test.withSkillRequests(room, QUAXIAO, {
+    askToSkillInvoke = function() asks = asks + 1; return false end,
+  }, function()
+    inRoom(function()
+      for _, tos in ipairs({ { common }, { common, p(3) } }) do
+        local turn = GameEvent.Turn:create(TurnData:new(user, "game_rule", {}))
+        function turn:main()
+          room:useCard { from = user, tos = tos, card = Fk:cloneCard("qiao__iron_chain") }
+        end
+        turn:exec()
+      end
+    end)
+  end)
+  lu.assertTrue(p(3).chained)
+  lu.assertFalse(common.chained)
+  lu.assertEquals(asks, 0)
 end
 
 -- 曲阿小将：相邻两次用牌目标不完全相同，重合目标各受1点伤害 ------------
@@ -1261,6 +1324,82 @@ function Testqiao_wu_damage:testDiscardMarksAskBelowAtAndAboveHandLimit()
       end)
     end
   end
+end
+
+function Testqiao_wu_damage:testFishPromptSkipOnlyWithoutOverflow()
+  local H = require "packages.hegemony.util"
+  local PromptSkip = require "packages.qiao.pkg.qiao_mode.rules.prompt_skip"
+  local Minsi = require "packages.qiao.pkg.qiao_generals.util.minsi"
+  local room, player = FkTest.room, p(1)
+  local fish = "yinyangfish_skill&"
+  grant(player, "qiao__skill_han007_1") -- 将〖敏思〗的上限排除效果注册到本房间
+  local limit = player:getMaxCards()
+  local specs = {}
+  for _ = 1, limit do table.insert(specs, { "qiao__jink" }) end
+  setHand(room, player, specs)
+  inRoom(function()
+    room:setCurrent(player)
+    player.phase = Player.Discard
+    H.addHegMark(player, "yinyangfish", 2)
+    local start = player:getMark("@!!yinyangfish")
+    local function toggle(flag)
+      return PromptSkip.handlePushRequest(room, player.id, {
+        tostring(player.id), PromptSkip.COMMAND, fish, flag, tostring(player.id),
+      })
+    end
+    local function discardStart()
+      room.logic:trigger(fk.EventPhaseStart, player, { who = player, phase = Player.Discard })
+    end
+    local conn, asked = player._splayer, 0
+    local wait = conn.waitForReply
+    conn.waitForReply = function()
+      local req = room.current_request
+      lu.assertEquals(req.command, "AskForSkillInvoke")
+      lu.assertEquals(req.data[player.id], { fish, "#yinyangfish_max-ask" })
+      asked = asked + 1
+      if asked == 1 then
+        lu.assertTrue(toggle("true"))
+        return cbor.encode("")
+      end
+      return cbor.encode("1")
+    end
+    local ok, err = pcall(function()
+      discardStart() -- 恰好达到上限，点击跳过
+      lu.assertTrue(PromptSkip.isStoredSkipped(player, fish))
+      room.logic:trigger(fk.TurnEnd, player, {})
+      discardStart()
+      lu.assertEquals(asked, 1)
+      lu.assertEquals(player:getMark("@!!yinyangfish"), start)
+      lu.assertEquals(player:getMaxCards(), limit)
+
+      local heart = room:printCard("qiao__jink", Card.Heart, 2)
+      room:obtainCard(player, heart, false, fk.ReasonJustMove)
+      room:setCardMark(heart, Minsi.markName(player), 1)
+      discardStart()
+      lu.assertEquals(asked, 1, "不计入上限的手牌不产生溢出")
+      room:setCardMark(heart, Minsi.markName(player), 0)
+      lu.assertNil(PromptSkip.matchInvoke(player, fish, "#yinyangfish_max-ask"))
+      discardStart() -- 真正溢出，正常确认
+      lu.assertEquals(asked, 2)
+      lu.assertEquals(player:getMark("@!!yinyangfish"), start - 1)
+      lu.assertEquals(player:getMaxCards(), limit + 2)
+      discardStart()
+      lu.assertEquals(asked, 2, "上限提高后应继续跳过")
+
+      player.phase = Player.NotActive
+      local states = {}
+      PromptSkip.appendStates(states, player, true)
+      lu.assertEquals(states[1].title, "交互设置")
+      lu.assertEquals(states[1].options[1].id, fish)
+      lu.assertTrue(toggle("false"))
+      player.phase = Player.Discard
+      discardStart()
+      lu.assertEquals(asked, 3)
+      lu.assertEquals(player:getMark("@!!yinyangfish"), start - 2)
+    end)
+    conn.waitForReply = wait
+    if not ok then error(err, 0) end
+  end)
 end
 
 return { name = "qiao_wu_damage" }

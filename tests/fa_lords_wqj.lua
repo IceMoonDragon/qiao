@@ -241,25 +241,43 @@ function T:testQuanyuPortraitKeepsOriginalCardCountDuringThePhase()
   end)
 end
 
+function T:testQuanyuShowsAndCountsWanweiReplacement()
+  scenario("jin", J.lord, function(room, lord, a, b, target, bian)
+    fixture.installDualGenerals(room, bian, { main = "qiao_heg__wei022", deputy = "qiao_test__wei_2" })
+    local original = give(room, target, "qiao__jink")
+    local replacement = give(room, bian, "qiao__peach")
+    FkTest.setNextReplies(bian, { FkTest.ReplyChooseCards({ replacement }) })
+    fixture.withSkillRequests(room, J.flag, {
+      askToChoosePlayers = function() return { target } end,
+      askToChooseCard = function() return original end,
+    }, function() room.logic:trigger(fk.EventPhaseStart, lord, { phase = Player.Play }) end)
+    lu.assertIs(room:getCardOwner(original), target)
+    lu.assertIs(room:getCardOwner(replacement), lord)
+    lu.assertEquals(lord:getTableMark(J.shown), { replacement })
+    local hp = lord.hp
+    room.logic:trigger(fk.EventPhaseEnd, lord, { phase = Player.Play })
+    lu.assertEquals(lord.hp, hp - 1)
+  end)
+end
+
 function T:testShiluCountsRealDiscardsAndLeavesWinnersOwnCards()
   scenario("jin",J.lord,function(room,lord,a,b,original)
     local banner = give(room,original,"qiao__zouyu_fan")
-    local own, lower = {give(room,a),give(room,a)},{give(room,b)}
+    local own, lower = {give(room,a),give(room,a,"qiao__strengthen_state")},{give(room,b)}
     local name = "qiao__skill_em_jin040_2"
     local offers = {}
     fixture.withSkillRequests(room,name,{
-      askToDiscard=function(self,who)
+      askToDiscard=function(self,who,params)
         table.insert(offers,who.id)
-        local ids = who == a and own or who == b and lower or {}
-        if #ids > 0 then self:throwCard(ids,name,who,who) end
-        return ids
+        lu.assertTrue(params.skip)
+        return who == a and own or who == b and lower or {}
       end
     },function() room:throwCard(banner,"test",original,original) end)
     lu.assertFalse(table.contains(offers,original.id))
     lu.assertIs(room:getCardOwner(banner),a)
     lu.assertIs(room:getCardOwner(lower[1]),a)
     lu.assertEquals(room:getCardArea(own[1]),Card.DiscardPile)
-    lu.assertEquals(room:getCardArea(own[2]),Card.DiscardPile)
+    lu.assertEquals(room:getCardArea(own[2]),Card.Void)
   end)
 end
 

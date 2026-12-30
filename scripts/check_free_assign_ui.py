@@ -61,6 +61,7 @@ QtObject {
   function tr(text) {
     if (text === "Same General Convert") return "替换武将";
     if (text === "Show General Detail") return "查看技能";
+    if (text === ":qiao__skill_ys006_1") return "任我客将版";
     return text === ":qiao__skill_ys006_1_plain" ? "任我普通版" : text;
   }
   function hasTranslate(text) { return true }
@@ -159,7 +160,7 @@ QtObject {
     GeneralCardModel {}
   }
   function getAllGeneralPack() { return ["qiao_generals"] }
-  function getGenerals(pack) { return ["qiao_heg__jin001", "qiao_heg__qun012"] }
+  function getGenerals(pack) { return ["qiao_heg__jin001", "qiao_heg__qun012", "qiao_heg__ys006", "qiao_heg__han004"] }
   function getSameGenerals(name) { return roomScene?.sameNames?.[name] ?? [] }
   function getGeneralData(name) {
     if (/^qiao_heg__ys00[1-6]$/.test(name))
@@ -175,7 +176,7 @@ QtObject {
   }
   function getGeneralDetail(name) {
     if (name === "qiao_heg__ys006") return Object.assign(getGeneralData(name), {
-      hp: 0, maxHp: 0, companions: [], skill: [{name: "qiao__skill_ys006_1", description: "任我客将版"}]
+      hp: 0, maxHp: 0, companions: [], skill: [{name: "qiao__skill_ys006_1", description: roomScene.renwoDescription}]
     });
     const skill = name === "qiao_heg__jin001" ? [{name: "示例", description: "技能原文<孤军><br/>".repeat(40)}] : [];
     if (name === "qiao_heg__qunhan026") skill.push({ name: "示例", description: "图鉴技能正文" });
@@ -227,13 +228,24 @@ Item {
   id: photo
   property string general
   property string deputyGeneral
+  property alias artwork: artwork
   property Item photoMask: Item { width: 100; height: 160; x: 20 }
   Item {
     property Item maskSource: photo.photoMask
-    property Item source: Item {
-      Image { source: SkinBank.getGeneralPicture(photo.general) }
+    property Item source: artwork
+    Item {
+      id: artwork
+      visible: false
+      width: 206; height: 332
+      Image {
+        width: 103; height: 332; fillMode: Image.PreserveAspectCrop
+        source: SkinBank.getGeneralPicture(photo.general)
+      }
       SkinMedia {}
-      Image { source: SkinBank.getGeneralPicture(photo.deputyGeneral) }
+      Image {
+        x: 103; width: 103; height: 332; fillMode: Image.PreserveAspectCrop
+        source: SkinBank.getGeneralPicture(photo.deputyGeneral)
+      }
       SkinMedia {}
     }
   }
@@ -371,6 +383,15 @@ Window {
   readonly property Item popup: info.item
   property var popupParams: null
   property int finishCount: 0
+  property string request
+  function notifyServer(command, data) { request = data }
+  function reply(names, redraw, actions, renwo) {
+    box.updateData(["yinshi", Object.assign({}, model.extraData, {
+      offers: names, guests: redraw,
+      yinshi: { actions, renwo, removed: renwo ? { qiao_heg__ys006: true } : {} }
+    })])
+  }
+  function card(i) { return box.generalCardList.itemAt(i) }
   readonly property Item first: box?.generalCardList.itemAt(0) ?? null
   readonly property string selectedGeneral: model.result[0] ?? ""
   readonly property alias generalCardPresentation: presentation
@@ -378,6 +399,7 @@ Window {
   Loader { id: overviewLoader; active: false; sourceComponent: Qiao.QiaoGeneralsOverview {} }
 
   property bool reproducedOffset: false
+  property string renwoDescription: "任我客将版"
   function openOverview() {
     overviewLoader.active = true;
     const overview = overviewLoader.item;
@@ -425,6 +447,17 @@ Window {
       qiao_heg__hanjin058: ["han", "shu"],
     })
   }
+
+  // PhotoBase keeps the source of its opacity mask hidden. Sample the same
+  // subtree without the decorative rounded corners, at native texture size.
+  ShaderEffectSource {
+    id: sampledPhoto
+    visible: false
+    z: 1000
+    width: 206; height: 332
+    sourceItem: visible ? battlefield.artwork : null
+  }
+  function samplePhoto(enabled) { sampledPhoto.visible = enabled }
 
   Item {
     id: previews
@@ -702,6 +735,7 @@ def main():
         if not engine.rootObjects():
             raise RuntimeError("QML failed to load: " + repr(warnings))
         scene = engine.rootObjects()[0]
+        engine.rootContext().setContextProperty("ClientInstance", scene)
         QTest.qWait(200)
         offer = scene.property("first")
         model = scene.property("model")
@@ -709,7 +743,7 @@ def main():
         def fail(message):
             raise AssertionError(message + "\nQML diagnostics:\n" + "\n".join(warnings[-20:]))
 
-        def choose_from_popup(label, name):
+        def choose_from_popup(label, name, index=0):
             popup = scene.property("popup")
             if popup is None:
                 fail("The %s entry did not create a popup" % label)
@@ -717,7 +751,7 @@ def main():
                 fail("The %s entry created %s, expected QiaoFreeAssign" %
                      (label, popup.metaObject().className()))
             params = scene.property("popupParams").toVariant()
-            if params["index"] != 0:
+            if params["index"] != index:
                 fail("The %s entry opened the wrong slot: %r" % (label, params["index"]))
             packages = visible_of_type(popup, "ItemDelegate")
             if not packages:
@@ -729,8 +763,12 @@ def main():
             if card is None:
                 fail("The %s popup did not show %s" % (label, name))
             preview = card.property("cardFrontSource")
+            original = scene.card(index).property("original")
             if not QMetaObject.invokeMethod(card, "clicked"):
                 fail(f"Could not activate the {label} popup's delegate for {name}")
+            expected = f"updatemini,assign,{index + 1},{original},{name}"
+            if scene.property("request") != expected or scene.card(index).property("generalName") != original:
+                fail(f"Assignment must wait for the server: {scene.property('request')}")
             return preview
 
         def check_offer(name, kingdom, subkingdom, image_path, ascension):
@@ -818,6 +856,18 @@ def main():
         if scene.portraitCenters().toVariant() != [186, 0]:
             fail("Guest Zhen Ji did not recover her crop")
         duo, trio = "qiao_heg__jin037", "qiao_heg__qun233"
+        scene.changePortraits("anjiang", "anjiang")
+        scene.samplePhoto(True)
+        scene.changePortraits("qiao_heg__wu023", "anjiang")
+        QTest.qWait(150)
+        frame = scene.grabWindow().scaled(scene.width(), scene.height())
+        scene.samplePhoto(False)
+        # The gold divider must survive mask sampling, including its slope.
+        for x in (15, 51, 87):
+            y = round(150 + (x - 51.5) * 0.38)
+            pixels = [frame.pixelColor(x, row).getRgb()[:3] for row in range(y - 2, y + 3)]
+            if not any(max(abs(a - b) for a, b in zip(rgb, (219, 186, 121))) < 30 for rgb in pixels):
+                fail(f"Missing WU023 portrait divider at {x},{y}: {pixels}")
         cheng = ["qiao_heg__jin037.jpg", 2, 198, ""]
         yuan = ["qiao_heg__qun233.jpg", 3, 216, "portraitTop/qiao_heg__qun233.jpg"]
         guest_yuan = ["qiao_guest__qun233.jpg", 3, 130, "portraitTop/qiao_guest__qun233.jpg"]
@@ -861,6 +911,7 @@ def main():
         QTest.mouseClick(scene, Qt.RightButton, Qt.NoModifier, center_point(offer))
         QTest.qWait(150)
         preview = choose_from_popup("right-click", sima)
+        scene.reply([sima, "qiao_heg__jin002"], [], [], False)
         check_offer(sima, "jin", "", f"{sima}.jpg", True)
         if model.property("generals").toVariant()[0] != sima or offer.property("cardFrontSource") != preview:
             fail("Right-click selection did not apply the general and its preview to the offer")
@@ -872,6 +923,7 @@ def main():
         long_press_point(scene, center_point(offer))
         QTest.qWait(150)
         preview = choose_from_popup("long press", cai)
+        scene.reply([cai, "qiao_heg__jin002"], [], [], False)
         check_offer(cai, "han", "qun", cai_guest, False)
         if scene.property("selectedGeneral") != cai or offer.property("cardFrontSource") != preview:
             fail("Long-press selection did not refresh the selected slot with its preview")
@@ -896,6 +948,37 @@ def main():
         if not scene.checkHiddenPortraits(True, True):
             fail("Concealing the generals with guest artwork disabled did not show two dark portraits")
 
+        # Replacement uses the same server refresh as the initial hermit draft.
+        ji, zhang = "qiao_heg__ys006", "qiao_heg__han004"
+        box = scene.property("box")
+        def button(key):
+            return next((x for x in walk(box) if x.objectName() == key and x.isVisible()), None)
+
+        QTest.mouseClick(scene, Qt.LeftButton, Qt.NoModifier, center_point(offer))
+        QTest.qWait(200)
+        for i, name in ((0, ji), (1, zhang)):
+            QTest.mouseClick(scene, Qt.RightButton, Qt.NoModifier, center_point(scene.card(i)))
+            QTest.qWait(150)
+            choose_from_popup("debug", name, i)
+            scene.reply([ji, zhang if i else "qiao_heg__jin002"], [zhang] if i else [], ["ys006"], False)
+            QTest.qWait(230)
+        assert scene.card(1).property("selectable") and scene.card(1).property("draggable")
+        redraw = button("qiaoGuestRedraw-1")
+        assert redraw and redraw.property("enabled") and redraw.property("text") == "重抽"
+        QTest.mouseClick(scene, Qt.LeftButton, Qt.NoModifier, center_point(redraw))
+        assert scene.property("request") == f"updatemini,redraw,2,{zhang}"
+        scene.reply([ji, cai], [cai], ["ys006"], False)
+        QTest.qWait(200)
+        assert scene.card(1).property("generalName") == cai
+        skill = button("qiaoYinshiSlot-0")
+        assert skill and skill.isEnabled() and skill.property("text") == "任我"
+        QTest.mouseClick(scene, Qt.LeftButton, Qt.NoModifier, center_point(skill))
+        assert scene.property("request") == "updatemini,yinshi,ys006"
+        scene.reply([ji, cai], [], [], True)
+        QTest.qWait(100)
+        assert button("qiaoGuestRedraw-1") is None and button("qiaoYinshiSlot-0") is None
+        assert button("qiaoYinshiWatermark-0").property("text") == "已发动"
+        print("PASS: debug assignment, redraw, Renwo and consumed watermark")
         scene.openOverview()
         QTest.qWait(300)
         if not scene.property("reproducedOffset"):
@@ -917,10 +1000,13 @@ def main():
                 if not title.startswith("／".join(expected) + " ") or cards != [expected_card, expected_card]:
                     fail(f"Wrong catalog appearance for {name}, guest preview={show_guests}: {title!r}, {cards!r}")
 
-        for show_guests in (False, True, False):
-            text = scene.overviewLinkTitle("qiao_heg__ys006", show_guests)
-            if ("任我客将版" if show_guests else "任我普通版") not in text:
-                fail(f"Wrong Renwo description for guest preview={show_guests}: {text!r}")
+        # The lobby preview must also work after leaving a room that disabled guests.
+        for initial in ("任我客将版", "任我普通版"):
+            scene.setProperty("renwoDescription", initial)
+            for show_guests in (False, True, False):
+                text = scene.overviewLinkTitle("qiao_heg__ys006", show_guests)
+                if ("任我客将版" if show_guests else "任我普通版") not in text:
+                    fail(f"Wrong Renwo description for {initial=}, guest preview={show_guests}: {text!r}")
         print("PASS: Ji Kang's Renwo description follows the ordinary and guest artwork")
 
         if any("font" not in warning.lower() for warning in warnings):

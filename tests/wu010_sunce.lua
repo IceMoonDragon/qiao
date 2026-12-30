@@ -114,6 +114,15 @@ function Testqiao_wu010_sunce:testJiangNormalVirtualThenConvertedDisables()
   end
 
   local probe = fk.CreateSkill { name = "#qiao_wu010_jiang_probe" }
+  probe:addEffect(fk.BeforeDrawCard, {
+    global = true,
+    can_refresh = function(self, event, who, observer, data)
+      return who == player and observer == who and data.skillName == JIANG
+    end,
+    on_refresh = function(self, event, who, observer, data)
+      captured[data.num] = player:getMark(DISABLED) > 0
+    end,
+  })
   probe:addEffect(fk.EventPhaseStart, {
     global = true,
     can_refresh = function(self, event, who, data)
@@ -154,6 +163,8 @@ function Testqiao_wu010_sunce:testJiangNormalVirtualThenConvertedDisables()
   end)
 
   lu.assertEquals(captured.afterNormal, 1)
+  lu.assertFalse(captured[1])
+  lu.assertTrue(captured[2])
   lu.assertFalse(captured.disabledAfterNormal)
   lu.assertEquals(captured.afterConverted, 2)
   lu.assertTrue(captured.disabledAfterConverted)
@@ -265,7 +276,7 @@ function Testqiao_wu010_sunce:testHunshangGrantsAndCleanupKeepsOriginalYingzi()
     end)
   end)
 
-  lu.assertEquals(invoked, 1)
+  lu.assertEquals(invoked, 0)
   lu.assertTrue(captured.yinghun)
   lu.assertTrue(captured.yingzi)
   lu.assertTrue(captured.lostHunshang)
@@ -273,6 +284,29 @@ function Testqiao_wu010_sunce:testHunshangGrantsAndCleanupKeepsOriginalYingzi()
   lu.assertTrue(captured.stillYingzi)
   lu.assertFalse(player:hasSkill(YINGHUN))
   lu.assertTrue(player:hasSkill(YINGZI))
+end
+
+function Testqiao_wu010_sunce:testHiddenHunshangCanDeclineReveal()
+  local room, me = FkTest.room, p(1)
+  local asked = 0
+  skill_test.withSkillRequests(room, HUNSHANG, {
+    askToSkillInvoke = function() asked = asked + 1; return false end,
+  }, function()
+    inRoom(function()
+      me:hideGeneral(true)
+      me:prelightSkill(HUNSHANG, true)
+      me.hp = 1
+      room.current = me
+      me.phase = Player.Start
+      room.logic:trigger(fk.EventPhaseStart, me, PhaseData:new {
+        who = me, reason = "game_rule", phase = Player.Start,
+      })
+    end)
+  end)
+  lu.assertEquals(asked, 1)
+  lu.assertEquals(me.deputyGeneral, "anjiang")
+  lu.assertFalse(me:hasSkill(YINGHUN))
+  lu.assertFalse(me:hasSkill(YINGZI))
 end
 
 function Testqiao_wu010_sunce:testHunshangOutlivesOtherYingziSource()
@@ -301,7 +335,7 @@ function Testqiao_wu010_sunce:testHunshangOutlivesOtherYingziSource()
       afterEnd = me:hasSkill(ying)
     end)
   end)
-  lu.assertEquals({ asked, beforeRemoval, afterRemoval, afterEnd }, { 1, true, true, false })
+  lu.assertEquals({ asked, beforeRemoval, afterRemoval, afterEnd }, { 0, true, true, false })
 end
 
 return { name = "qiao_wu010_sunce" }
