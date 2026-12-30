@@ -8,6 +8,7 @@ local DebugMode = require "packages.qiao.pkg.qiao_mode.rules.debug_mode"
 local Cards = require "packages.qiao.pkg.qiao_mode.rules.cards"
 local Ban = require "packages.qiao.pkg.qiao_mode.rules.faction_ban"
 local Selection = require "packages.qiao.pkg.qiao_mode.rules.selection"
+local Privileges = require "packages.qiao.pkg.qiao_mode.rules.landlord_privileges"
 local Hermit = require "packages.qiao.pkg.qiao_yinshi.catalog"
 local Draft = require "packages.qiao.pkg.qiao_yinshi.draft"
 local Opening = require "packages.qiao.pkg.qiao_yinshi.opening"
@@ -70,12 +71,6 @@ local function getGeneral(name) return assert(Fk.generals[name], "Unknown genera
 
 local function canPair(room, main, deputy)
   return Selection.canPair(room, main, deputy)
-end
-
-local MAX_OFFERS = 10
-
-local function offerCount(value, minimum, maximum)
-  return math.max(minimum, math.min(value or 7, maximum))
 end
 
 -- Before the server draws faction bans, reject pools that cannot support any
@@ -157,7 +152,11 @@ end
 function M.create(base, name)
   local locked = Modes.isLocked(name)
   local fixedCapacity = Locked.roomSizes[name]
-  local maxOffers = locked and 5 or MAX_OFFERS
+  local maxOffers = locked and 6 or 12
+  local defaultOffers = locked and 5 or 7
+  local function offerCount(value, minimum)
+    return math.max(minimum, math.min(math.floor(tonumber(value) or defaultOffers), maxOffers))
+  end
   local collection = name == Modes.collection or locked
   local function resolveSettings(getSetting)
     if collection then
@@ -230,7 +229,7 @@ function M.create(base, name)
       local plan = Versions.plan(room, room.general_pile, previous, cap, pick, getGeneral,
         { candidates = config.candidates, limit = config.limit, guestReplacement = Guest.replacementEnabled(room) })
       local minOffers = locked and 2 or config.limit + 1
-      local count = offerCount(room:getSettings("qiao_offer_count"), minOffers, maxOffers)
+      local count = offerCount(room:getSettings("qiao_offer_count"), minOffers)
       local offers, assigned
       if locked then
         plan.kept = table.filter(plan.kept, function(name)
@@ -277,7 +276,9 @@ function M.create(base, name)
       -- Per-game audit of voluntary re-draws and failed replacements.
       room:setTag("qiao_guest_redraws_v1", {})
       room:setTag("qiao_guest_redraw_failures_v1", {})
-      local answers, kingdoms, fallbacks, deferredKingdoms = Selection.choose(
+      local landlord = locked and Locked.isLandlord(room) and room.players[1]
+      if landlord then Privileges.prepare(room, assigned[room.players[2]]) end
+      local answers, kingdoms, fallbacks, deferredKingdoms, extraSkill = Selection.choose(
         room, room.players, offers, assigned, Deferred.enabled(room))
       local freeAssign = Selection.freeAssign(room)
       local unused, selected = {}, {}
@@ -340,6 +341,7 @@ function M.create(base, name)
       -- Under free assignment a selected exact card may have come from another
       -- player's offers; never put any selected card back into the general pile.
       if freeAssign then unused = Selection.pruneUnused(unused, selected) end
+      if landlord then Privileges.reserve(room, landlord, offers[landlord], unused, extraSkill) end
       Hermit.returnUnused(room, unused)
       room:setBanner("qiao_selection_finished", true)
     end
@@ -350,6 +352,7 @@ function M.create(base, name)
     function logic:broadcastGeneral()
       if baseBroadcastGeneral then baseBroadcastGeneral(self) end
       local room = self.room
+      if locked then Locked.publishOpeningKingdoms(room) end
       PairHp.lock_opening(room)
       for _, player in ipairs(room.players) do
         PairHp.apply_start(room, player)
@@ -375,6 +378,7 @@ function M.create(base, name)
           room:handleAddLoseSkills(landlord, { "m_feiyang", "m_bahu" }, nil, false)
         end
         if room:getSettings(Locked.wildMarkKey) == true then Heg.addHegMark(landlord, "wild") end
+        Privileges.attach(room, landlord)
       end
     end
     -- 长驱需要的“本回合实际伤害目标”由模式级全局记录器提供，必须在第一个事件
@@ -440,6 +444,7 @@ function M.create(base, name)
       self.room:addSkill("#qiao_pindian_display")
       self.room:addSkill("#qiao_discard_turn")
       self.room:addSkill("qiao__jin_adaptation_rule")
+      self.room:addSkill("#qiao_card_materials")
       self.room:addSkill("qiao__jin_sources_rule")
       self.room:addSkill("qiao__zhen_shi_history_rule")
       require("packages.qiao.pkg.qiao_mode.rules.skill_sources").install(self.room)
@@ -586,7 +591,7 @@ function M.create(base, name)
       to = maxOffers,
       editable = true,
       value = function(settings)
-        return offerCount(modeOf(settings).qiao_offer_count, uiMinOffers(settings), maxOffers)
+        return offerCount(modeOf(settings).qiao_offer_count, uiMinOffers(settings))
       end,
     },
     W.SpinRow {
@@ -651,6 +656,13 @@ function M.create(base, name)
     })
   end
   if locked then
+    if Locked.supportsOpeningKingdom(name) then
+      table.insert(ruleSettings, W.SwitchRow {
+        _settingsKey = Locked.openingKingdomKey, title = Locked.openingKingdomKey,
+        subTitle = "help: " .. Locked.openingKingdomKey,
+        value = function(settings) return modeOf(settings)[Locked.openingKingdomKey] == true end,
+      })
+    end
     table.insert(ruleSettings, W.SwitchRow {
       _settingsKey = BattleRoyal.settingKey, title = BattleRoyal.settingKey,
       value = function(settings) return modeOf(settings)[BattleRoyal.settingKey] == true end,
@@ -664,9 +676,10 @@ function M.create(base, name)
   if name == Modes.landlord then
     table.insert(settings, 3, W.PreferenceGroup {
       title = "qiao_landlord_privileges",
-      W.SwitchRow {
+      W.SpinRow {
         _settingsKey = Locked.extraOffersKey, title = Locked.extraOffersKey,
-        value = function(settings) return modeOf(settings)[Locked.extraOffersKey] ~= false end,
+        from = 0, to = Locked.maxExtraOffers, editable = true,
+        value = function(settings) return Locked.extraOfferCount(modeOf(settings)[Locked.extraOffersKey]) end,
       },
       W.SwitchRow {
         _settingsKey = Locked.skillsKey, title = Locked.skillsKey,
@@ -675,6 +688,29 @@ function M.create(base, name)
       W.SwitchRow {
         _settingsKey = Locked.wildMarkKey, title = Locked.wildMarkKey,
         value = function(settings) return modeOf(settings)[Locked.wildMarkKey] == true end,
+      },
+      W.SwitchRow {
+        _settingsKey = Locked.extraSkillKey, title = Locked.extraSkillKey,
+        subTitle = "help: " .. Locked.extraSkillKey,
+        value = function(settings) return modeOf(settings)[Locked.extraSkillKey] == true end,
+      },
+    })
+    table.insert(settings, 4, W.PreferenceGroup {
+      title = "qiao_farmer_privileges",
+      W.SwitchRow {
+        _settingsKey = Locked.dianhouKey, title = Locked.dianhouKey,
+        subTitle = "help: " .. Locked.dianhouKey,
+        value = function(settings) return modeOf(settings)[Locked.dianhouKey] == true end,
+      },
+      W.SwitchRow {
+        _settingsKey = Locked.retinueKey, title = Locked.retinueKey,
+        subTitle = "help: " .. Locked.retinueKey,
+        value = function(settings) return modeOf(settings)[Locked.retinueKey] == true end,
+      },
+      W.SwitchRow {
+        _settingsKey = Locked.shareHandKey, title = Locked.shareHandKey,
+        subTitle = "help: " .. Locked.shareHandKey,
+        value = function(settings) return modeOf(settings)[Locked.shareHandKey] == true end,
       },
     })
   end

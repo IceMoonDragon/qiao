@@ -96,7 +96,7 @@ end
 
 --- 公共两步式“移动场上一张牌”：先由引擎的两步式选人筛出确有可移动牌的两名
 --- 角色，再由公开的 askToChooseCards 候选面板在其中一人的装备/判定区选牌，
---- 最后按引擎同样的区域、原因、技能来源执行移动。取消第一步或第二步都不移动。
+--- 最后按引擎同样的区域、原因、技能来源执行移动。可选移牌任一步取消都不移动。
 --- 第二步只列出两人之间当前真正可移动的牌；没有候选时不询问。
 ---@param room Room
 ---@param player ServerPlayer
@@ -118,10 +118,16 @@ function M.moveCardInBoard(room, player, skillName, flag, prompt, options)
     froms = froms,
     tos = tos,
   })
-  if type(targets) ~= "table" or #targets < 2 then return nil end
-  local targetOne, targetTwo = targets[1], targets[2]
-  -- 选人与选牌之间若状态变化，这一对可能已无可移动牌；此时结束询问。
-  if not table.contains(froms, targetOne) or not table.contains(tos, targetTwo) or targetOne == targetTwo then return nil end
+  local targetOne, targetTwo
+  if type(targets) == "table" then targetOne, targetTwo = targets[1], targets[2] end
+  if not table.contains(froms, targetOne) or not table.contains(tos, targetTwo) or targetOne == targetTwo then
+    if options.cancelable ~= false then return nil end
+    -- 引擎的强制选人兜底会从全场取一对，可能越过技能限定的来源（如〖争竞〗的输家）。
+    froms, tos = M.boardMoveParticipants(room, flag, allowed)
+    -- 两个列表按合法配对同时插入，首项来自同一对。
+    targetOne, targetTwo = froms[1], tos[1]
+    if not targetOne then return nil end
+  end
   local groups = M.movableBoardCardGroups(targetOne, targetTwo, flag, allowed)
   -- 双坐骑等限制比引擎的通用空栏判定更严格；该组合无牌可移时，重新列出合法接收者。
   if allowed and #groups == 0 then
@@ -137,9 +143,12 @@ function M.moveCardInBoard(room, player, skillName, flag, prompt, options)
     if not table.contains(receivers, targetTwo) then return nil end
     groups = M.movableBoardCardGroups(targetOne, targetTwo, flag, allowed)
   end
-  local offered = {}
+  local offered, sources = {}, {}
   for _, group in ipairs(groups) do
-    table.insertTable(offered, group[2])
+    for _, id in ipairs(group[2]) do
+      table.insert(offered, id)
+      sources[id] = room:getCardOwner(id)
+    end
   end
   if #offered == 0 then return nil end
 
@@ -152,19 +161,28 @@ function M.moveCardInBoard(room, player, skillName, flag, prompt, options)
     prompt = "#qiao_move_board_pick:" .. targetOne.id .. ":" .. targetTwo.id,
     cancelable = options.cancelable ~= false,
   })
-  if type(chosen) ~= "table" or #chosen ~= 1 then return nil end
-  local id = chosen[1]
-  if not table.contains(offered, id) then return nil end
+  if targetOne.dead or targetTwo.dead or targetOne:isRemoved() or targetTwo:isRemoved() then return nil end
 
-  -- 确认选牌到执行之间再校验一次：牌仍在场上、仍属所选两人之一，且仍可移到另一人。
-  local area = room:getCardArea(id)
-  if area ~= Card.PlayerEquip and area ~= Card.PlayerJudge then return nil end
-  local from = room:getCardOwner(id)
-  if from == nil then return nil end
-  local to = from == targetOne and targetTwo or (from == targetTwo and targetOne or nil)
-  if to == nil then return nil end
-  local canMove = allowed or function(owner, receiver, cardId) return owner:canMoveCardInBoardTo(receiver, cardId) end
-  if not canMove(from, to, id) then return nil end
+  -- 必选回包失效时也只在原候选中补选，重新检查来源、区域及接收方当前的栏位。
+  local function stillMovable(id)
+    local from = sources[id]
+    if not from or room:getCardOwner(id) ~= from then return false end
+    local area = room:getCardArea(id)
+    if not ((flag ~= "j" and area == Card.PlayerEquip) or (flag ~= "e" and area == Card.PlayerJudge)) then
+      return false
+    end
+    local to = from == targetOne and targetTwo or targetOne
+    if allowed then return allowed(from, to, id) end
+    return from:canMoveCardInBoardTo(to, id)
+  end
+  local id = type(chosen) == "table" and #chosen == 1 and chosen[1] or nil
+  if not stillMovable(id) then
+    if options.cancelable ~= false then return nil end
+    id = table.find(offered, stillMovable)
+    if not id then return nil end
+  end
+  local from = sources[id]
+  local to = from == targetOne and targetTwo or targetOne
 
   -- 与引擎 askToMoveCardInBoard 同源：虚拟装备取虚拟牌，区域、原因、技能来源、
   -- 操作者保持一致。

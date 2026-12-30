@@ -1,4 +1,4 @@
--- 专项：机器人手牌超过当前上限时，只按溢出比例折算自己手牌的持有价值。
+-- 专项：区分留牌排序、主动用牌的实际损失和等量换牌，验证连续出牌及弃牌。
 -- 运行：python scripts/test.py --file tests/robot_hand_overflow.lua --timeout 300
 local support = __dofile("../../../tests/support/hegemony.lua")
 local skillTest = __dofile("../../../tests/support/skill_test.lua")
@@ -23,6 +23,184 @@ local function give(room, player, name, number, suit)
   local card = room:printCard(name, suit or Card.Heart, number or 5)
   room:obtainCard(player, card, true)
   return card
+end
+
+function Testqiao_robot_hand_overflow:testTwoCardConversionsDoNotMakeTheOnlySlashSpare()
+  scenario(function(room)
+    local player = room.players[1]
+    player:throwAllCards("he")
+    player.serverplayer:setState(fk.Player_Robot)
+    room:setPlayerProperty(player, "hp", 4)
+    local spear = give(room, player, "qiao__spear")
+    room:moveCardTo(spear, Card.PlayerEquip, player, fk.ReasonPut)
+    local slash = give(room, player, "qiao__thunder__slash")
+    local trick = give(room, player, "qiao__dismantlement")
+    give(room, player, "qiao__nullification")
+    lu.assertEquals(Cost.value(player.ai, slash.id), 4)
+    room:askToDiscard(player, { min_num = 1, max_num = 1, cancelable = false, skill_name = "phase_discard" })
+    lu.assertEquals(room:getCardArea(trick.id), Card.DiscardPile)
+    room:throwCard(spear.id, "test", player, player)
+    room:handleAddLoseSkills(player, "qiao__skill_wu027_1", nil, false, true)
+    local jink = give(room, player, "qiao__jink")
+    lu.assertEquals(Cost.value(player.ai, slash.id), 4)
+    room:handleAddLoseSkills(player, "qiao__skill_wu019_2", nil, false, true)
+    lu.assertEquals(Cost.value(player.ai, jink.id), 6)
+    give(room, player, "qiao__slash")
+    lu.assertEquals(Cost.value(player.ai, slash.id), 2)
+  end)
+end
+
+function Testqiao_robot_hand_overflow:testPlayCostOnlyCreditsDiscardsActuallySaved()
+  scenario(function(room)
+    local player = room.players[1]
+    player:throwAllCards("he")
+    room:setPlayerProperty(player, "hp", 2)
+    local cheap = give(room, player, "qiao__lightning")
+    local wine = give(room, player, "qiao__analeptic")
+    local counter = give(room, player, "qiao__nullification")
+    local ai = player.ai
+    ai.command = "PlayCard"
+    lu.assertEquals(Cost.playCost(ai, { cheap.id }), 0)
+    lu.assertEquals(Cost.playCost(ai, { wine.id }), 4)
+    lu.assertEquals(Cost.playCost(ai, { wine.id, cheap.id }), 5)
+    lu.assertEquals(Cost.playCost(ai, { wine.id, counter.id }), 11)
+    lu.assertEquals(Cost.replacementValue(ai, cheap.id), 1)
+    room:setPlayerProperty(player, "hp", 1)
+    lu.assertEquals(Cost.playCost(ai, { wine.id, cheap.id }), 0)
+    lu.assertEquals(Cost.playCost(ai, { counter.id }), 2)
+    ai.command = "AskForUseCard"
+    lu.assertTrue(Cost.playCost(ai, { cheap.id }) > 0)
+    ai.command = nil
+  end)
+end
+
+function Testqiao_robot_hand_overflow:testExemptCardsNeitherCauseNorPayForOverflow()
+  scenario(function(room)
+    local player = room.players[1]
+    player:throwAllCards("he")
+    room:setPlayerProperty(player, "hp", 1)
+    room:handleAddLoseSkills(player, "qiao__skill_han007_1", nil, false, true)
+    local minsi = require "packages.qiao.pkg.qiao_generals.util.minsi"
+    local free = give(room, player, "qiao__jink")
+    room:setCardMark(free, minsi.markName(player), 1)
+    local wine = give(room, player, "qiao__analeptic")
+    player.ai.command = "PlayCard"
+    lu.assertEquals(Cost.playCost(player.ai, { wine.id }), 5)
+    give(room, player, "qiao__nullification")
+    lu.assertEquals(Cost.playCost(player.ai, { wine.id }), 0)
+    lu.assertEquals(Cost.playCost(player.ai, { free.id }), 6)
+    player.ai.command = nil
+  end)
+end
+
+function Testqiao_robot_hand_overflow:testSpearUsesTwoSurplusCardsButKeepsTheLastDefense()
+  scenario(function(room)
+    local player, enemy = room.players[1], room.players[2]
+    for _, actor in ipairs(room.players) do actor:throwAllCards("he") end
+    player.serverplayer:setState(fk.Player_Robot)
+    room:setPlayerProperty(enemy, "hp", 4)
+    room:setPlayerProperty(player, "hp", 3)
+    room:moveCardTo(give(room, player, "qiao__spear"), Card.PlayerEquip, player, fk.ReasonPut)
+    local wine = give(room, player, "qiao__analeptic")
+    local defense = give(room, player, "qiao__jink")
+    local kept = give(room, player, "qiao__nullification")
+    lu.assertEquals(Request:new(player, "PlayCard"):getResult(player), "")
+    room:setPlayerProperty(player, "hp", 1)
+    local action = Request:new(player, "PlayCard"):getResult(player)
+    lu.assertEquals(action.card.skill, "qiao__spear_skill")
+    lu.assertItemsEquals(action.card.subcards, { wine.id, defense.id })
+    lu.assertEquals(action.targets, { enemy.id })
+    room:handleUseCardReply(player, action)
+    lu.assertEquals(enemy.hp, 3)
+    lu.assertEquals(player:getCardIds("h"), { kept.id })
+  end)
+end
+
+function Testqiao_robot_hand_overflow:testSpearNeedsAnUpcomingDiscardToSpendSurplus()
+  scenario(function(room)
+    local player, enemy = room.players[1], room.players[2]
+    for _, actor in ipairs(room.players) do actor:throwAllCards("he") end
+    player.serverplayer:setState(fk.Player_Robot)
+    room:setPlayerProperty(player, "hp", 1)
+    room:setPlayerProperty(enemy, "hp", 4)
+    room:moveCardTo(give(room, player, "qiao__spear"), Card.PlayerEquip, player, fk.ReasonPut)
+    give(room, player, "qiao__analeptic")
+    give(room, player, "qiao__jink")
+    local kept = give(room, player, "qiao__nullification")
+
+    GameEvent.Turn:create(TurnData:new(player, "game_rule", { Player.Play })):exec()
+    lu.assertEquals(player:getHandcardNum(), 3)
+    lu.assertEquals(enemy.hp, 4)
+    GameEvent.Turn:create(TurnData:new(player, "game_rule", { Player.Play, Player.Discard })):exec()
+    lu.assertEquals(enemy.hp, 3)
+    lu.assertEquals(player:getCardIds("h"), { kept.id })
+  end)
+end
+
+local function playNext(room, player)
+  local action = Request:new(player, "PlayCard"):getResult(player)
+  lu.assertIsTable(action)
+  local use = room:handleUseCardReply(player, action)
+  lu.assertIsTable(use)
+  room:useCard(use)
+  return action
+end
+
+function Testqiao_robot_hand_overflow:testPaidEquipmentWaitsForProductivePlays()
+  scenario(function(room)
+    local player, enemy = room.players[1], room.players[2]
+    for _, actor in ipairs(room.players) do actor:throwAllCards("he") end
+    player.serverplayer:setState(fk.Player_Robot)
+    room:setPlayerProperty(player, "hp", 1)
+    room:setPlayerProperty(enemy, "hp", 4)
+    local spear = give(room, player, "qiao__spear")
+    local map = give(room, player, "qiao__wonder_map")
+    local slash = give(room, player, "qiao__ice__slash", 7, Card.Spade)
+    local wine = give(room, player, "qiao__analeptic")
+    local horse = give(room, player, "qiao__jingfan")
+    local defense = give(room, player, "qiao__nullification")
+    local first, second = playNext(room, player), playNext(room, player)
+    lu.assertItemsEquals({ first.card, second.card }, { spear.id, horse.id })
+    lu.assertEquals(playNext(room, player).card, wine.id)
+    local attack = playNext(room, player)
+    lu.assertEquals(attack.card, slash.id)
+    lu.assertEquals(attack.targets, { enemy.id })
+    lu.assertEquals(enemy.hp, 2)
+    lu.assertEquals(room:getCardArea(map.id), Card.PlayerHand)
+    lu.assertEquals(room:getCardArea(defense.id), Card.PlayerHand)
+  end)
+end
+
+function Testqiao_robot_hand_overflow:testPaidEquipmentStillResolvesWhenNoSafeAttackExists()
+  scenario(function(room)
+    local player = room.players[1]
+    for _, actor in ipairs(room.players) do
+      actor:throwAllCards("he")
+      room:setPlayerProperty(actor, "kingdom", player.kingdom)
+    end
+    player.serverplayer:setState(fk.Player_Robot)
+    local map = give(room, player, "qiao__wonder_map")
+    local slash = give(room, player, "qiao__slash")
+    lu.assertEquals(playNext(room, player).card, map.id)
+    lu.assertEquals(room:getCardArea(map.id), Card.PlayerEquip)
+    lu.assertEquals(room:getCardArea(slash.id), Card.DiscardPile)
+  end)
+end
+
+function Testqiao_robot_hand_overflow:testTrickBeforeEntryDiscardThenRecheckPayment()
+  scenario(function(room)
+    local player, enemy = room.players[1], room.players[2]
+    for _, actor in ipairs(room.players) do actor:throwAllCards("he") end
+    player.serverplayer:setState(fk.Player_Robot)
+    local map = give(room, player, "qiao__wonder_map")
+    local duel = give(room, player, "qiao__duel")
+    local spare = give(room, player, "qiao__lightning")
+    local hp = enemy.hp
+    lu.assertEquals(playNext(room, player).card, duel.id)
+    lu.assertEquals(enemy.hp, hp - 1)
+    lu.assertEquals(playNext(room, player).card, map.id)
+    lu.assertEquals(room:getCardArea(spare.id), Card.DiscardPile)
+  end)
 end
 
 local function expectedFactor(hand, limit)

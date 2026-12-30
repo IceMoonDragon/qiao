@@ -27,6 +27,9 @@ Window {
   width: 1200
   visible: true
   property Item box: room.popupItem
+  property alias selectionPrompt: model.prompt
+  readonly property bool titleFits: !!box && box.title.implicitWidth <= box.width &&
+    box.title.y + box.title.implicitHeight <= 40
   Item {
     id: room
     anchors.fill: parent
@@ -37,6 +40,7 @@ Window {
     function showInfoPopup(component, args) {
       if (args.generals) {
         scene.preview = args.generals[0];
+        scene.previewList = args.generals.join(",");
         return;
       }
       samePopup = component.createObject(room, args);
@@ -55,8 +59,11 @@ Window {
     __UPDATE_MINI_GAME__
   }
   property bool confirmed: false
+  property string reply
+  function replyToServer(data) { reply = JSON.stringify(data) }
   property string request
   property string preview
+  property string previewList
   property string initialDraft
   // Fk.Base.Mediator.commandGot crosses a QVariant boundary, including nested lists.
   signal commandGot(variant sender, string command, variant data)
@@ -75,7 +82,19 @@ Window {
     room.sameNames[a] = [b];
     room.sameNames[b] = [a];
   }
-  function badgeList(index) { return card(index).appearance.factions.join("/") }
+  function badgeList(index) {
+    const labels = [];
+    function scan(item) {
+      if (!item.visible || item.opacity === 0) return;
+      if (item instanceof Image) {
+        const key = String(item.source).split("/").pop().replace(/[.]png$/, "");
+        if (/^(wei|shu|wu|qun|han|jin|wild)$/.test(key)) labels.push(key);
+      }
+      for (const child of item.children) scan(child);
+    }
+    scan(card(index));
+    return labels.join("/");
+  }
   function selection() { return model.result.join(",") }
   function ready(card) {
     return card.known && card.cardBg.status === Image.Ready && card.cardBg.source.toString()
@@ -112,6 +131,7 @@ HOST = HOST.replace("__SHOW_POPUP__", runtime_function("Pages/RoomBase.qml", "sh
 HOST = HOST.replace("__UPDATE_MINI_GAME__", runtime_function("Pages/RoomBase.qml", "updateMiniGame"))
 
 CARD_FACTORY = """
+  readonly property var roomModel: roomScene?.Window.window
   function getCardData(id) {
     const name = ["qiao__slash", "qiao__jink", "qiao__peach", "qiao__duel"][id % 4];
     return { cid: id, name, pic_name: name, extension: "qiao", number: id % 13 + 1,
@@ -176,7 +196,7 @@ def check(engine, name, count, height, guests):
         card = scene.card(index)
         rows.setdefault(card.y(), []).append(card)
     row_sizes = [len(row) for row in rows.values()]
-    assert row_sizes == {8: [8], 9: [5, 4], 10: [5, 5]}[count], row_sizes
+    assert row_sizes == {8: [8], 9: [5, 4], 10: [5, 5], 12: [6, 6]}[count], row_sizes
     for row in rows.values():
         assert all(left.x() + left.width() <= right.x() for left, right in zip(row, row[1:]))
     if count > 8 and not guests:
@@ -239,7 +259,7 @@ def check(engine, name, count, height, guests):
     scene.close()
 
 
-def draft_scene(engine, data, width):
+def draft_scene(engine, data, width, *, settle=True):
     engine.loadData(HOST.encode())
     scene = engine.rootObjects()[-1]
     engine.rootContext().setContextProperty("ClientInstance", scene)
@@ -248,8 +268,154 @@ def draft_scene(engine, data, width):
     QTest.qWait(35)
     scene.setProperty("initialDraft", json.dumps(data))
     scene.open((ROOT / "pkg/qiao_mode/qml/GuestRedrawBox.qml").as_uri(), len(data["offers"]), [])
-    QTest.qWait(90)
+    if settle:
+        QTest.qWait(90)
     return scene, scene.property("box")
+
+
+def check_landlord(engine):
+    names = [f"qiao_heg__jin{i:03}" for i in range(1, 10)]
+    data = {"offers": names, "guests": [], "freeAssign": False, "locked": True,
+            "skillChoices": {names[0]: ["激昂", "鹰扬"], names[3]: ["英姿"]}}
+    scene, box = draft_scene(engine, data, 800)
+
+    def named(key):
+        return next(item for item in walk(box) if item.objectName() == key and item.isVisible())
+
+    def click(item):
+        QTest.mouseClick(scene, Qt.LeftButton, Qt.NoModifier, center_point(item))
+        QTest.qWait(50)
+
+    slot = named("qiaoExtraSkillSlot")
+    ok = next(b for b in visible_of_type(box, "MetroButton") if b.property("text") == "OK")
+
+    def drag(card):
+        point = center_point(card)
+        QTest.mousePress(scene, Qt.LeftButton, Qt.NoModifier, point)
+        for distance in (20, 50, 65, 80):
+            QTest.mouseMove(scene, point + QPoint(distance, 0), 20)
+        assert card.property("dragging")
+        QTest.mouseMove(scene, center_point(slot), 20)
+        QTest.mouseRelease(scene, Qt.LeftButton, Qt.NoModifier, center_point(slot))
+        QTest.qWait(80)
+
+    drag(scene.card(2))
+    assert box.property("extraIndex") == -1 and scene.selection() == ""
+    drag(scene.card(0))
+    assert center_point(scene.card(0)) == center_point(slot)
+    assert named("qiaoExtraSkill-激昂").property("checked") and not ok.property("enabled")
+    click(scene.card(1))
+    click(scene.card(2))
+    assert scene.selection() == ",".join(names[1:3]) and ok.property("enabled")
+    assert center_point(slot).x() - center_point(scene.card(2)).x() > 115
+    click(scene.card(3))
+    assert named("qiaoExtraSkill-英姿").property("checked")
+    click(scene.card(3))
+    assert box.property("extraIndex") == -1 and ok.property("enabled")
+    click(scene.card(0))
+    click(named("qiaoExtraSkill-鹰扬"))
+    assert named("qiaoExtraSkill-鹰扬").property("checked")
+    assert not named("qiaoExtraSkill-激昂").property("checked")
+    click(ok)
+    assert json.loads(scene.property("reply")) == {
+        "generals": names[1:3], "extraSkill": {"general": names[0], "skill": "鹰扬"}}
+    assert not scene.property("confirmed")
+    scene.close()
+    scene, box = draft_scene(engine, data, 800)
+    click(scene.card(1))
+    click(scene.card(2))
+    click(scene.card(0))
+    scene.replaceFirst()
+    assert box.property("extraIndex") == -1
+    click(next(b for b in visible_of_type(box, "MetroButton") if b.property("text") == "OK"))
+    assert scene.property("confirmed") and not scene.property("reply")
+    scene.close()
+
+
+def check_farmer(engine):
+    names = ["qiao_heg__jin002", "qiao_heg__jin003"]
+    troop = "qiao_heg__jin001"  # Fixture with a long skill description.
+    data = {"offers": names, "guests": [], "freeAssign": False, "locked": True, "farmerRetinue": troop}
+    scene, box = draft_scene(engine, data, 800)
+    card = next(item for item in walk(box) if item.objectName() == "qiaoFarmerRetinue")
+    detail = next(b for b in visible_of_type(box, "MetroButton") if b.property("text") == "查看技能")
+    ok = next(b for b in visible_of_type(box, "MetroButton") if b.property("text") == "OK")
+
+    def click(item):
+        QTest.mouseClick(scene, Qt.LeftButton, Qt.NoModifier, center_point(item))
+        QTest.qWait(50)
+
+    click(detail)
+    assert scene.property("previewList") == troop
+    point = center_point(card)
+    QTest.mouseMove(scene, point)
+    QTest.qWait(420)
+    tip = next(item for item in walk(scene.contentItem()) if item.objectName() == "qiaoSelectionGeneralTooltip")
+    assert tip.isVisible() and tip.property("general") == troop
+    assert "技能原文" in visible_of_type(tip, "Text")[0].property("text")
+    assert not tip.contains(tip.mapFromScene(QPointF(point)))
+    click(card)
+    # The native dialog itself can be dragged. The retinue must stay in its slot.
+    offset = point - center_point(box)
+    QTest.mousePress(scene, Qt.LeftButton, Qt.NoModifier, point)
+    QTest.mouseMove(scene, point - QPoint(90, 0), 40)
+    QTest.mouseRelease(scene, Qt.LeftButton, Qt.NoModifier, point - QPoint(90, 0))
+    point = center_point(card)
+    assert point - center_point(box) == offset
+    assert not scene.selection(), scene.selection()
+    assert not card.property("selected")
+    click(scene.card(0))
+    click(scene.card(1))
+    assert scene.selection() == ",".join(names) and ok.property("enabled")
+    assert point.x() - center_point(scene.card(1)).x() >= 85
+    assert point.y() == center_point(scene.card(1)).y()
+    click(detail)
+    assert scene.property("previewList") == ",".join(names + [troop])
+    click(ok)
+    assert scene.property("confirmed") and not scene.property("reply")
+    scene.close()
+    print("PASS farmer fixed retinue, tooltip, skill details and normal pair reply")
+
+
+def check_faction_badges(engine):
+    hermits = [f"qiao_heg__ys{i:03}" for i in range(1, 7)]
+    faces = {
+        "qiao_heg__qun174": ["qun", "han", "wei"],
+        "qiao_heg__jinhan092": ["jin", "han", "shu"],
+        "qiao_heg__shuqun038": ["shu", "qun"],
+        "qiao_heg__qun001": ["qun", "wei", "shu", "wu", "han"],
+    }
+    draft = {"removed": {}, "actions": ["ys006"], "factions": faces}
+    data = {"offers": hermits + list(faces), "guests": [], "yinshi": draft}
+    scene, box = draft_scene(engine, data, 960, settle=False)
+
+    def check_labels():
+        for index, name in enumerate(data["offers"]):
+            actual = scene.badgeList(index)
+            expected = "/".join(faces.get(name, []))
+            assert actual == expected, (name, expected, actual)
+
+    check_labels()
+    QTest.qWait(90)
+    check_labels()
+    button = next(x for x in walk(box) if x.objectName() == "qiaoYinshiSlot-5")
+    QTest.mouseClick(scene, Qt.LeftButton, Qt.NoModifier, center_point(button))
+    assert scene.property("request") == "updatemini,yinshi,ys006"
+    draft.update(renwo=True, actions=[], removed={hermits[-1]: True})
+    scene.refreshDraft(json.dumps(data))
+    check_labels()
+    # Qt 6.10 下旧的 150 ms 定时器会重建绑定，首屏正常也可能重新露出原生图。
+    QTest.qWait(200)
+    check_labels()
+    for code, factions in (("hanjin058", ["han", "jin", "shu", "qun"]),
+                           ("qun002", ["qun"]), ("shuqun038", ["shu", "qun"])):
+        name = "qiao_heg__" + code
+        data["offers"][6] = name
+        faces[name] = factions
+        scene.refreshDraft(json.dumps(data))
+        check_labels()
+    scene.close()
+    print("PASS GuestRedrawBox.qml rendered faction icons before and after Renwo")
 
 
 def check_yinshi(engine):
@@ -506,11 +672,11 @@ def check_yinshi(engine):
     print("PASS GuestRedrawBox.qml 重铸空位不显示已发动")
     scene.close()
 
-    # 魏、群均可用，华佗依〖任我〗以魏客籍配曹爽。禁魏的对照组仍有牌面魏字。
+    # 禁魏，华佗依〖任我〗以魏客籍配曹爽。对照发动前后相同牌面的效忠提示。
     cao, hua = "qiao_heg__am_wei077", "qiao_heg__qun001"
-    draft = {"renwo": True, "seat": 1, "actions": [], "removed": {ji: True},
+    draft = {"renwo": False, "seat": 1, "actions": ["ys006"], "removed": {},
              "factions": {hua: ["qun", "wei", "shu", "wu", "han"]},
-             "legalFactions": {hua: ["qun", "wei", "wu"]}}
+             "legalFactions": {hua: ["qun"]}}
     data = {"offers": [ji, cao, hua], "guests": [], "freeAssign": False, "yinshi": draft,
             "ascensions": {cao: True}, "loyaltyAscensions": {cao: ["wei"]},
             "pairing": {cao: [hua]}, "wild": {cao: True}}
@@ -519,9 +685,12 @@ def check_yinshi(engine):
     click(scene.card(2))
     assert scene.selection() == f"{cao},{hua}"
     badge = next(x for x in walk(scene.card(1)) if x.objectName() == "qiaoAscensionBadge")
+    assert not badge.isVisible()
+    click(0)
+    sent("yinshi,ys006")
+    refresh(renwo=True, actions=[], removed={ji: True}, legalFactions=draft["factions"])
+    assert scene.selection() == f"{cao},{hua}"
     assert badge.isVisible() and "wei" in badge.property("caption"), badge.property("caption")
-    refresh(legalFactions={hua: ["qun", "wu"]})
-    assert scene.selection() == f"{cao},{hua}" and not badge.isVisible()
     print("PASS GuestRedrawBox.qml 曹爽配华佗选满后按〖任我〗合法客籍显示效忠提示")
     scene.close()
 
@@ -618,7 +787,20 @@ def main():
         engine.addImportPath(str(work / "imports"))
         warnings = []
         engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
-        for count in (8, 9, 10):
+        check_faction_badges(engine)
+        check_landlord(engine)
+        check_farmer(engine)
+        for name in ("QiaoChooseGeneralBox.qml", "GuestRedrawBox.qml"):
+            engine.loadData(HOST.encode())
+            scene = engine.rootObjects()[-1]
+            engine.rootContext().setContextProperty("ClientInstance", scene)
+            scene.setHeight(540)
+            scene.setProperty("selectionPrompt", "农民（二号位）　魏　额外兵种：西凉精骑\n请选择主副将（禁用野心家专属武将）")
+            scene.open((ROOT / "pkg/qiao_mode/qml" / name).as_uri(), 2, [])
+            QTest.qWait(100)
+            assert scene.property("titleFits"), name
+            scene.close()
+        for count in (8, 9, 10, 12):
             check(engine, "QiaoChooseGeneralBox.qml", count, 540, [])
             check(engine, "GuestRedrawBox.qml", count, 669 if count == 9 else 540, [])
             check(engine, "GuestRedrawBox.qml", count, 540, [0])

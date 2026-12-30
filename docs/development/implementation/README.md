@@ -29,7 +29,7 @@
 
 - [伤害、体力与死亡](skill-effects.md#伤害体力与死亡)　伤害与回复、体力及上限变化、濒死与死亡结算。
 - [牌资源与授技](skill-effects.md#牌资源与授技)　摸弃移配、手牌上限、旗与标记、授予技能。
-- [转化与生成用牌](skill-effects.md#转化与生成用牌)　牌的转换、使用或打出、生成虚拟牌。
+- [转化与生成用牌](skill-effects.md#转化与生成用牌) · [虚拟牌与实体牌的对应关系](skill-effects.md#虚拟牌与实体牌的对应关系)　牌的转换、使用或打出、生成虚拟牌。
 - [用牌目标与距离](skill-effects.md#用牌目标与距离)　主动与额外用牌、目标增减、距离与次数修正。
 - [阶段与回合流程](skill-effects.md#阶段与回合流程)　阶段替换、跳过、重排及额外阶段。
 - [拼点](skill-effects.md#拼点)　发起拼点、修改点数、取得拼点牌与胜负分支。
@@ -40,7 +40,7 @@
 ## 卡牌、客户端与加载
 
 - [牌堆和正式卡牌](card-deck.md) · [君主装备](card-deck.md#君主装备) · [装备牌面核对](card-deck.md#装备牌面核对) · [势力锦囊](card-deck.md#势力锦囊)
-- [技能界面与请求](skill-ui.md) · [国战标记与大旗说明](skill-ui.md#国战标记与大旗说明) · [客将插画接线](../guest-illustrations.md) · [扩展加载与新核心布局](extension-loading.md)
+- [技能界面与请求](skill-ui.md) · [角色获得的衍生技能](skill-ui.md#角色获得的衍生技能) · [国战标记与大旗说明](skill-ui.md#国战标记与大旗说明) · [客将插画接线](../guest-illustrations.md) · [扩展加载与新核心布局](extension-loading.md)
 - [图鉴署名与文字台词](skill-ui.md#图鉴署名与文字台词) · [专栏整理稿](../../../assets/bilibili%20articles/generals/武将资料-完整版.json)
 
 ## 共享验证证据与历史记录

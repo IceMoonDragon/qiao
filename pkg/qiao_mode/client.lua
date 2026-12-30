@@ -131,6 +131,22 @@ end
 
 local QiaoClient = BaseClient:subclass("QiaoClient")
 
+-- Lobby 固定创建原生 RoomPage，桌游的 page 到开局才加载。进房成功后先压入
+-- 汉晋 RoomPage，由它接收紧随其后的原生 EnterRoom，保留邀请、旁观及重连流程。
+-- 首次进房的大厅 Client 在扩展加载后重新 include ClientBase，后续使用 QiaoClient。
+local enterRoom = Fk.Base.ClientBase.enterRoom
+function QiaoClient:enterRoom(data)
+  enterRoom(self, data)
+  if self.replaying or not Modes.isHanjin(data[3].gameMode) then return end
+  local page = "packages/qiao/pkg/qiao_mode/qml/QiaoRoomPage.qml"
+  if not FileIO.exists(page) then return end
+  local path = FileIO.pwd():gsub("\\", "/") .. "/" .. page
+  if path:sub(1, 1) ~= "/" then path = "/" .. path end
+  path = path:gsub("[%%#?]", function(c) return string.format("%%%02X", c:byte()) end)
+  self.client:notifyUI("PushPage", { component = "file://" .. path })
+end
+Fk.Base.ClientBase.enterRoom = QiaoClient.enterRoom
+
 local hiddenGeneralMarks = { __heg_general = true, __heg_deputy = true }
 
 local function canViewOwnHidden(client, playerId)
@@ -234,6 +250,7 @@ end
 
 -- 这些标记只改变本席显示。配对进度另行通知双方；涉及全桌的状态沿用整桌刷新。
 local seatStatusMarks = {
+  [require("packages.qiao.pkg.qiao_mode.rules.derived_skills").MARK] = true,
   [SlashTiming.zhengyiDelta] = true,
   [Distance.LANGJI_TARGETED] = true,
   [SP.TONGXING_MARK] = true,
@@ -450,11 +467,13 @@ function QiaoPlayCard:updateEdict(holderId, action)
     -- Opening and closing the pile only change this request's selection.
     self:closeEdictSelection()
   elseif (action == "place" and state.canPlace) or (action == "take" and state.canTake) then
+    self.edictSelection = nil
     if action == "take" then
-      self:closeEdictSelection()
+      -- 直接切到取锦囊。按取消处理会先重开普通出牌的木牛等牌堆，
+      -- 同一批通知又收回它们，客户端先删后加便会留下副本。
+      self.scene:update("SkillButton", Han.BANNER, { selected = false })
       self:selectSkill(Han.CONSUME, { selected = true })
     end
-    self.edictSelection = nil
     ReqPlayCard.update(self, "Button", "OK", action, {})
     return true
   end
@@ -1159,7 +1178,7 @@ function QiaoClient:notifyUI(command, data)
   local statusPropertyChanged = command == "PropertyUpdate"
     and (data[2] == "kingdom" or data[2] == "dead" or data[2] == "phase"
       or data[2] == "hp" or data[2] == "maxHp" or data[2] == "chained" or data[2] == "general" or data[2] == "deputyGeneral")
-  if statusPropertyChanged and isQiaoMode() then
+  if (statusPropertyChanged or command == "ArrangeSeats") and isQiaoMode() then
     BaseClient.notifyUI(self, "QiaoSkillStatusChanged", {})
   end
   if (command == "AddSkill" or command == "LoseSkill") and isQiaoMode() then

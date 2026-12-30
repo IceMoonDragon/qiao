@@ -24,6 +24,7 @@ local ReactiveReveal = require "packages.qiao.pkg.qiao_mode.ai.reactive_reveal"
 local Command = require "packages.qiao.pkg.qiao_mode.ai.command"
 local Removal = require "packages.qiao.pkg.qiao_mode.ai.removal"
 local Expansion = require "packages.qiao.pkg.qiao_mode.ai.expansion"
+local Sunce = require "packages.qiao.pkg.qiao_bingqing.fa_sunce"
 local Bian = require "packages.qiao.pkg.qiao_generals.util.bian_common"
 local Quan = require "packages.qiao.pkg.qiao_generals.util.quan_common"
 local Selection = require "packages.qiao.pkg.qiao_mode.rules.trigger_selection"
@@ -138,11 +139,6 @@ function M.invoke(ai, data)
   local flag = LordFlags.invoke(ai, key, M.promptTarget(ai, fields, 3))
   if flag ~= nil then return flag end
   if key == "#qiao__skill_shu019_2-invoke" then return Qianxi.invoke(ai) end
-  if key == "#qiao_huyi-invite" then
-    local ally, victim = M.promptTarget(ai, fields, 2), M.promptTarget(ai, fields, 3)
-    return ally and victim and ai:isFriend(ally) and ai:isEnemy(victim)
-      and Cards.attackValue(ai, Fk:cloneCard("qiao__slash"), victim, nil, ally) ~= nil
-  end
   if key == "#qiao-jinchong-view" then return true end
   if key == "#qiao__skill_wei002_1-invoke" then
     local source = M.promptTarget(ai, fields, 2)
@@ -302,10 +298,20 @@ function M.active(ai, data)
   if pack ~= nil then return pack end
   local expansion = Expansion.active(ai, key, fields)
   if expansion ~= nil then return expansion end
-  if skill == "choose_players_to_move_card_in_board" and key == "#qiao__skill_wu021_2-move" then
-    return Board.choosePlayers(ai, "e", function(from, to, id)
-      return not table.contains(extra.excludeIds or {}, id) and Bian.canMoveEquipTo(from, to, id, ai.player)
-    end)
+  if skill == "choose_players_to_move_card_in_board" then
+    if key == "#qiao-zhengjing-move" then
+      local loser = ai.room:getPlayerById(tonumber(fields[3]))
+      return Board.choosePlayers(ai, nil, Sunce.zhengjingMove(ai.player, loser), true)
+    elseif key == "#qiao-huandou" then
+      return Board.choosePlayers(ai, "e", function(from, to, id)
+        return (from:getVirtualEquip(id) or Fk:getCardById(id)).sub_type == Card.SubtypeTreasure
+          and Bian.canMoveEquipTo(from, to, id, ai.player)
+      end, true)
+    elseif key == "#qiao__skill_wu021_2-move" then
+      return Board.choosePlayers(ai, "e", function(from, to, id)
+        return not table.contains(extra.excludeIds or {}, id) and Bian.canMoveEquipTo(from, to, id, ai.player)
+      end, cancelable == false)
+    end
   end
   if skill == "#qiao__skill_han007_1_aux" then return Play.minsi(ai) end
   if key == "#qiao__skill_wei018_1-place" then return Play.huyuan(ai) end
@@ -414,8 +420,13 @@ function M.active(ai, data)
           local after = Cards.attackBenefit(ai, use.card, to, use, nil, 1)
           if after then
             local gear = owner:getVirtualEquip(material) or Fk:getCardById(material)
-            local equipment = owner == ai.player and -Removal.equipmentLoss(ai, owner, gear, material) or 1 + Board.equipScore(gear)
-            local payoff = after - before + equipment
+            local valueChange
+            if ai.room:getCardArea(material) == Card.PlayerHand then
+              valueChange = owner == ai.player and -Cost.value(ai, material) or Cost.gainValue(ai, owner, material)
+            else
+              valueChange = owner == ai.player and -Removal.equipmentLoss(ai, owner, gear, material) or 1 + Board.equipScore(gear)
+            end
+            local payoff = after - before + valueChange
             if payoff > 0 and (not value or payoff > value) then id, target, value = material, to, payoff end
           end
         end

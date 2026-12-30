@@ -842,6 +842,10 @@ function Testqiao_wei_phases:testQingziGrantCrossesCasterTurnEndAndExpiresAtTarg
   local equip = addEquip(room, p2(), "qiao__chixiao_sword", Card.Spade, 6)
 
   grantGodSpeed(room, p2(), equip)
+  local function source()
+    return table.find(p2():getTableMark("qiao_derived_skills"), function(g) return g.skill == SS end)
+  end
+  lu.assertEquals(source(), { skill = SS, from = p1().id, via = "qiao__skill_wei006_1" })
   lu.assertEquals(room:getCardArea(equip), Card.DiscardPile)
   lu.assertTrue(p2():hasSkill(SS))
   lu.assertTrue(p2():getMark(GRANT_MARK) > 0)
@@ -858,6 +862,7 @@ function Testqiao_wei_phases:testQingziGrantCrossesCasterTurnEndAndExpiresAtTarg
     room.logic:trigger(fk.TurnEnd, p2(), TurnData:new(p2(), "game_rule", { Player.Start }))
   end)
   lu.assertFalse(p2():hasSkill(SS))
+  lu.assertNil(source())
   lu.assertEquals(p2():getMark(GRANT_MARK), 0)
 end
 
@@ -880,6 +885,26 @@ function Testqiao_wei_phases:testQingziKeepsNativeAndOtherSourcesOfShensu()
     room.logic:trigger(fk.TurnEnd, p2(), TurnData:new(p2(), "game_rule", { Player.Start }))
   end)
   lu.assertTrue(p2():hasSkill(SS))
+end
+
+function Testqiao_wei_phases:testOptionalBoardMoveKeepsCardSelectionCancelable()
+  local room = FkTest.room
+  local weapon = addEquip(room, p2(), "qiao__chixiao_sword")
+  local armour = addEquip(room, p1(), "qiao__vine")
+  local requests = 0
+  skill_test.withSkillRequests(room, SB, {
+    askToChooseToMoveCardInBoard = function() return { p1(), p2() } end,
+    askToChooseCards = function(_, _, params)
+      requests = requests + 1
+      lu.assertTrue(params.cancelable)
+      return {}
+    end,
+  }, function()
+    inRoom(function() lu.assertNil(W.moveCardInBoard(room, p1(), SB)) end)
+  end)
+  lu.assertEquals(requests, 1)
+  lu.assertIs(room:getCardOwner(weapon), p2())
+  lu.assertIs(room:getCardOwner(armour), p1())
 end
 
 return { name = "qiao_wei_phases" }

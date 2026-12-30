@@ -1,12 +1,18 @@
 local Control = require "packages.qiao.pkg.qiao_mode.rules.server_control"
 local Guest = require "packages.qiao.pkg.qiao_mode.rules.guest_factions"
+local CardSkills = require "packages.qiao.pkg.qiao_mode.rules.general_card_skills"
 local Modes = require "packages.qiao.pkg.qiao_mode.modes"
 
 local M = {}
 M.ruleKey = "qiao_locked_game_rule"
+M.openingKingdomKey = "qiao_locked_opening_kingdom"
 M.extraOffersKey = "qiao_landlord_extra_offers"
 M.skillsKey = "qiao_landlord_skills"
 M.wildMarkKey = "qiao_landlord_wild_mark"
+M.extraSkillKey = "qiao_landlord_extra_skill"
+M.retinueKey = "qiao_farmer_retinue"
+M.dianhouKey = "qiao_farmer_dianhou"
+M.shareHandKey = "qiao_farmer_share_hand"
 M.landlord = Modes.landlord
 M.twoVsTwo = Modes.twoVsTwo
 M.humanVsAI = Modes.humanVsAI
@@ -24,7 +30,13 @@ M.roomSizes = { [M.landlord] = 3, [M.twoVsTwo] = 4 }
 M.minPlayers = 2
 M.maxPlayers = 10
 local openingHandAdjustments = { -1, 0, 0, 1 }
-local extraLandlordOffers = 2
+M.maxExtraOffers = 3
+
+function M.extraOfferCount(value)
+  -- 旧房间的开关值分别对应两张和零张。
+  if value == false then return 0 end
+  return math.max(0, math.min(math.floor(tonumber(value) or 2), M.maxExtraOffers))
+end
 
 function M.ruleForMode(mode, savedRule)
   if mode == Modes.locked then return savedRule end
@@ -39,6 +51,36 @@ end
 
 function M.isHumanVsAI(room)
   return M.roomRule(room) == M.humanVsAI
+end
+
+function M.supportsOpeningKingdom(mode)
+  return mode == M.landlord or mode == M.twoVsTwo
+end
+
+function M.openingKingdomsEnabled(room)
+  return M.supportsOpeningKingdom(room:getSettings("gameMode"))
+    and room:getSettings(M.openingKingdomKey) == true
+end
+
+-- 〖归安〗和〖率然〗在游戏开始时可直接选择明置发动，取消则不改变预亮状态。
+function M.canUseOpeningSkill(player, name)
+  if not M.openingKingdomsEnabled(player.room) or player.dead or player:isRemoved() then return false end
+  if player:hasShownSkill(name) then return true end
+  if not player:isFakeSkill(name) or not Fk.skills[name]:isEffectable(player) then return false end
+  local deputy = CardSkills.revealPosition(player, name)
+  return deputy ~= nil and not player:prohibitReveal(deputy)
+end
+
+function M.publishOpeningKingdoms(room)
+  if not M.openingKingdomsEnabled(room) then return end
+  -- 上游已按配将设置私有身份。先确定全场的初始势力，再同步给客户端，
+  -- 不派发明置或局中势力变更事件。
+  for _, player in ipairs(room.players) do
+    player.kingdom = player:getMark("__heg_kingdom")
+  end
+  for _, player in ipairs(room.players) do
+    room:broadcastProperty(player, "kingdom")
+  end
 end
 
 function M.hostilityOption(value)
@@ -174,13 +216,13 @@ local function fixedTeams(num)
   return num == 3 and { 1, 2, 2 } or { 1, 1, 2, 2 }
 end
 
-local function extraOffers(num, rule, enabled)
-  return num == 3 and rule ~= M.humanVsAI and enabled ~= false and extraLandlordOffers or 0
+local function extraOffers(num, rule, value)
+  return num == 3 and rule ~= M.humanVsAI and M.extraOfferCount(value) or 0
 end
 
-function M.canDeal(plan, num, distinctVersions, guestReplacement, rule, extraOffersEnabled)
+function M.canDeal(plan, num, distinctVersions, guestReplacement, rule, extraOfferValue)
   local options = { distinctVersions = distinctVersions, guestReplacement = guestReplacement,
-    humanVsAI = rule == M.humanVsAI, extraOffers = extraOffers(num, rule, extraOffersEnabled) }
+    humanVsAI = rule == M.humanVsAI, extraOffers = extraOffers(num, rule, extraOfferValue) }
   if not options.humanVsAI then
     return findDraft(plan.kept, plan.allowed, fixedTeams(num), 2, 2, options) ~= nil
   end
