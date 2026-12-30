@@ -131,17 +131,15 @@ function M.syncDaixing(room)
       if M.present(player) and player:hasShownSkill("qiao__skill_wei021a_2") then
         local lord = player.kingdom ~= "unknown" and player.kingdom ~= "wild"
           and Ascension.lord_player(room, player.kingdom) or nil
-        if lord and M.present(lord) then
-          desired[lord] = true
-        else
-          desired[player] = true
-        end
+        local holder = lord and M.present(lord) and lord or player
+        desired[holder] = desired[holder] or {}
+        table.insert(desired[holder], player.id)
       end
     end
     for _, player in ipairs(room.players) do
       local list = player.derivative_skills[source]
       local hasGrant = list ~= nil and table.contains(list, jianxiong)
-      local want = desired[player] == true and not player.dead
+      local want = desired[player] and not player.dead
       if want and not hasGrant then
         if player:hasSkill("qiao__skill_wei001_1", true, true) then
           player:addSkill(jianxiong, source)
@@ -150,6 +148,10 @@ function M.syncDaixing(room)
         end
       elseif hasGrant and not want then
         CardSkills.detachSource(room, player, "qiao__skill_wei001_1", source, true)
+      end
+      if want then
+        require("packages.qiao.pkg.qiao_mode.rules.derived_skills").record(
+          player, jianxiong.name, source.name, "qiao__skill_wei021a_2", desired[player])
       end
     end
   end)
@@ -380,7 +382,7 @@ end
 
 --- 计算角色当前通过朱治〖安国〗获得的视为装备牌、出杀次数加值与手牌上限加值。
 --- raw 为 true 时仅检查明置（含临时失效，用于保留技能骨架）；为 false 时检查实际生效。
-function M.anguoEffectsFor(room, player, raw)
+function M.anguoEffectsFor(room, player, raw, visit)
   local cards, slashBonus, handBonus = {}, 0, 0
   if room == nil or player == nil or player.kingdom == "unknown" or not M.present(player) then
     return cards, slashBonus, handBonus
@@ -404,7 +406,10 @@ function M.anguoEffectsFor(room, player, raw)
           if not seenCardIds[cid] then
             seenCardIds[cid] = true
             local card = owner:getVirtualEquip(cid) or Fk:getCardById(cid)
-            if card then table.insert(cards, card) end
+            if card then
+              table.insert(cards, card)
+              if visit then visit(card, owner) end
+            end
           end
         end
       end
@@ -415,7 +420,10 @@ function M.anguoEffectsFor(room, player, raw)
           if not seenCardIds[cid] then
             seenCardIds[cid] = true
             local card = owner:getVirtualEquip(cid) or Fk:getCardById(cid)
-            if card then table.insert(cards, card) end
+            if card then
+              table.insert(cards, card)
+              if visit then visit(card, owner) end
+            end
           end
         end
       end

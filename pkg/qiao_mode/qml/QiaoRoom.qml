@@ -165,6 +165,8 @@ Room {
     onDebugRequested: debugSwitches.clicked()
   }
 
+  DerivedSkillsPopup { id: derivedSkillsPopup }
+
   InteractionSettings {
     id: interactionSettings
     dashboardId: room.promptControls.seat ?? -1
@@ -422,6 +424,14 @@ Room {
     }
   }
 
+  EggHold {
+    panel: room.infoPopup.visible && room.infoPopup.item instanceof Info.PlayerDetail
+      ? room.infoPopup.item : null
+    playerId: panel?.dataModel?.playerid ?? 0
+    onTap: button => button.clicked()
+    onSend: kind => panel.givePresent(kind)
+  }
+
   Connections {
     target: room.infoPopup
     function onAboutToShow() { edictPopup.close(); }
@@ -517,12 +527,21 @@ Room {
         const managed = new Set(managedStates.map(entry => entry.id));
         const plain = value => String(value ?? "").replace(/<[^>]*>/g, "").trim();
         const entries = managedStates.slice();
+        // 退出观战时，延迟刷新可能晚于玩家离开。原生 @@ 标记不保留显示数量，
+        // 在同一次 Lua 查询中查找玩家并读取数量，避免沿用旧头像的玩家代理。
+        const markCount = Lua.fn(`function(id, name)
+          local player = ClientInstance and ClientInstance:getPlayerById(id)
+          if not player then return nil end
+          local value = player:getMark(name)
+          return type(value) == "number" and value or 1
+        end`);
         for (const mark of photo.dataModel.marks) {
           // Hegemony also sends the viewer a legacy text mark for their own seat.
           if (!mark || mark.origName === "@seat" || managed.has(mark.origName)) continue;
+          const count = mark.origName.startsWith("@@") ? markCount(photo.playerid, mark.origName) : 1;
+          if (count == null) return [];
           const descriptionKey = ":" + mark.origName;
           const description = Lua.tr(descriptionKey);
-          const count = mark.origName.startsWith("@@") ? photo.dataModel.luaPlayer.getMark(mark.origName) : 1;
           const entry = {
             id: mark.origName, title: plain(mark.name), value: plain(mark.value),
             description: mark.desc || (description === descriptionKey ? "" : description),
@@ -582,6 +601,8 @@ Room {
             name: "qiao__skill_wu020_2", ids: cards,
             additional_prop: { selectable: true, known: true },
           });
+        } else if (entry.action === "derivedSkills") {
+          derivedSkillsPopup.openFor(panel, holderId);
         } else if (entry.action === "qiao_interaction_settings") {
           interactionSettings.openFor(panel, holderId);
         } else if (entry.qml) {

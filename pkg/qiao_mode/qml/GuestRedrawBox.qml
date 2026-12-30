@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 
 import Fk
 import Fk.Components.Common
@@ -26,7 +27,7 @@ GraphicsBox {
 
   SelectionBoxFit { id: fit; box: root }
   onHeightChanged: Qt.callLater(() => { fit.fit(); arrangeCards(); })
-  SelectionGeneralTooltip { box: root }
+  SelectionGeneralTooltip { box: root; fixedCard: farmerSlot.item }
 
   SelectionAscensionBadges {
     cards: generalCardList
@@ -40,6 +41,33 @@ GraphicsBox {
   }
 
   property var draggingCard: null
+
+  // 第三框独立于双将模型，不参与配将、珠联璧合和体力计算。
+  readonly property var skillChoices: dataModel.extraData.skillChoices
+  readonly property string farmerRetinue: dataModel.extraData.farmerRetinue ?? ""
+  readonly property int minimumColumns: yinshi || skillChoices ? 5 : farmerRetinue ? 4 : 3
+  property int extraIndex: -1
+  readonly property string extraName: extraIndex < 0 ? "" : dataModel.extraData.offers[extraIndex]
+  readonly property var extraSkills: Array.from(skillChoices?.[extraName] ?? [])
+  property string extraSkill: ""
+
+  function selectExtra(index) {
+    if (index === extraIndex) return;
+    if (index >= 0) dataModel.moveGeneral(index, false);
+    extraIndex = index;
+    extraSkill = extraSkills[0] ?? "";
+  }
+
+  function confirmDraft() {
+    if (extraIndex < 0) {
+      dataModel.accepted();
+      return;
+    }
+    Ltk.roomModel.replyToServer({
+      generals: Array.from(dataModel.result),
+      extraSkill: { general: extraName, skill: extraSkill }
+    });
+  }
 
   property bool waitingForRedraw: false
   property int assigning: -1
@@ -131,6 +159,7 @@ GraphicsBox {
     target: root.dataModel
     function onGeneralChanged(idx, newName) {
       const item = generalCardList.itemAt(idx);
+      if (idx === root.extraIndex) root.selectExtra(-1);
       item.dataModel = root.dataModel.generalDict[idx];
       arrangeCards();
     }
@@ -149,6 +178,7 @@ GraphicsBox {
   }
 
   title.text: dataModel.promptText
+  title.font.pixelSize: dataModel.promptText.includes("\n") ? 14 : 18
   width: generalArea.width + body.anchors.leftMargin + body.anchors.rightMargin
   height: body.implicitHeight + body.anchors.topMargin +
           body.anchors.bottomMargin
@@ -162,7 +192,7 @@ GraphicsBox {
     Item {
       id: generalArea
       readonly property int secondRowY: root.cardHeight + root.firstRowExtra + 8
-      width: Math.max(root.yinshi ? 5 : 3, root.columns) * 97
+      width: Math.max(root.minimumColumns, root.columns) * 97
       height: root.twoRows ? secondRowY + root.cardHeight + root.secondRowExtra
                            : root.cardHeight + root.firstRowExtra
       z: 1
@@ -177,6 +207,8 @@ GraphicsBox {
           height: root.cardHeight
           x: {
             let ret = (index % root.columns) * 98;
+            if ((root.skillChoices || root.farmerRetinue) && root.columns < root.minimumColumns)
+              ret += (root.minimumColumns - root.columns) * 49;
             if (index >= root.columns && root.dataModel.generals.length % 2 === 1)
               ret += 50;
             return ret;
@@ -203,6 +235,7 @@ GraphicsBox {
       Row {
         id: resultArea
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.skillChoices ? 24 : 0
         anchors.top: parent.top
         spacing: 10
 
@@ -215,6 +248,95 @@ GraphicsBox {
             radius: 3
             width: 93
             height: root.cardHeight
+          }
+        }
+
+        // 兵种只供预览，不进入候选列表、双将磁吸槽或回包。
+        Loader {
+          id: farmerSlot
+          active: !!root.farmerRetinue
+          visible: active
+          sourceComponent: QiaoGeneralCard {
+            objectName: "qiaoFarmerRetinue"
+            generalName: root.farmerRetinue
+            draggable: false
+            onClicked: selected = false
+            footnoteVisible: true
+            footnote: "兵种·锁定"
+          }
+        }
+
+        Item {
+          visible: !!root.skillChoices
+          width: 241
+          height: root.cardHeight
+
+          Rectangle {
+            id: extraSlot
+            objectName: "qiaoExtraSkillSlot"
+            x: 24
+            width: 93
+            height: root.cardHeight
+            radius: 3
+            color: "#1D1E19"
+            Text {
+              anchors.centerIn: parent
+              visible: root.extraIndex < 0
+              text: "额外技能\n（可选）"
+              horizontalAlignment: Text.AlignHCenter
+              color: root.draggingCard?.canOfferSkill ? "#ffda87" : "#b4ab99"
+              font.pixelSize: 16
+            }
+          }
+
+          Column {
+            anchors.left: extraSlot.right
+            anchors.leftMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+            Repeater {
+              model: root.extraSkills
+              Controls.RadioButton {
+                id: option
+                required property string modelData
+                objectName: "qiaoExtraSkill-" + modelData
+                width: 112
+                height: Math.min(36, Math.floor((root.cardHeight + 4) / root.extraSkills.length) - 4)
+                text: Lua.tr(modelData)
+                checked: root.extraSkill === modelData
+                onClicked: root.extraSkill = modelData
+                indicator: Rectangle {
+                  x: 9
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: 16
+                  height: 16
+                  radius: 8
+                  color: "#211e19"
+                  border.color: option.checked ? "#ffda87" : "#c5bcaa"
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: 8
+                    height: 8
+                    radius: 4
+                    visible: option.checked
+                    color: "#ffda87"
+                  }
+                }
+                contentItem: Text {
+                  leftPadding: 27
+                  text: option.text
+                  font.pixelSize: 17
+                  fontSizeMode: Text.Fit
+                  verticalAlignment: Text.AlignVCenter
+                  color: option.checked ? "#ffda87" : "white"
+                }
+                background: Rectangle {
+                  radius: 4
+                  color: option.checked || option.hovered ? "#674b2f" : "#302e29"
+                  border.color: option.checked ? "#ffda87" : "#796d58"
+                }
+              }
+            }
           }
         }
       }
@@ -263,18 +385,19 @@ GraphicsBox {
           text: Lua.tr("OK")
           width: 120
           height: 35
-          enabled: root.choosing && root.dataModel.feasible;
+          enabled: root.choosing && root.dataModel.feasible
+            && (root.extraIndex < 0 || root.extraSkills.includes(root.extraSkill))
 
-          onClicked: root.dataModel.accepted();
+          onClicked: root.confirmDraft()
         }
 
         MetroButton {
           id: detailBtn
-          enabled: root.dataModel.result?.length > 0
+          enabled: root.dataModel.result?.length > 0 || root.extraIndex >= 0 || !!root.farmerRetinue
           text: Lua.tr("Show General Detail")
           onClicked: root.scene.showInfoPopup(
             Qt.createComponent("LunarLtk.Pages.InfoPopups", "GeneralDetail"),
-            { generals: root.dataModel.result }
+            { generals: [...root.dataModel.result, root.farmerRetinue || root.extraName].filter(Boolean) }
           );
         }
       }
@@ -292,6 +415,7 @@ GraphicsBox {
       dataModel: root.dataModel.generalDict[index]
       generalName: dataModel.name
       readonly property string original: root.dataModel.extraData.offers[index] ?? ""
+      readonly property bool canOfferSkill: generalName === original && !!root.skillChoices?.[original]?.length
       readonly property string hermitCode: root.codeFor(original)
       readonly property var removal: root.yinshi?.removed?.[original]
       readonly property bool consumed: !!removal
@@ -305,7 +429,7 @@ GraphicsBox {
         if (hermitCode && hermitCode !== "ys005") return true;
         const result = root.dataModel.resultInt?.map(e => Number(e));
         if (result) {
-          return result.includes(index) || root.dataModel.generalFilter(index);
+          return result.includes(index) || canOfferSkill || root.dataModel.generalFilter(index);
         }
         return false;
       }
@@ -400,7 +524,10 @@ GraphicsBox {
           return;
         }
         if (!root.choosing) return;
-        root.dataModel.selectGeneralCard(index);
+        if (root.extraIndex === index) root.selectExtra(-1);
+        else if (canOfferSkill && !root.dataModel.resultInt.includes(index) && !root.dataModel.generalFilter(index))
+          root.selectExtra(index);
+        else root.dataModel.selectGeneralCard(index);
         root.arrangeCards();
       }
 
@@ -435,6 +562,14 @@ GraphicsBox {
   function updateCardDragging(index) {
     const item = generalCardList.itemAt(index);
     if (!choosing || item.consumed) return;
+    if (skillChoices) {
+      const point = extraSlot.mapFromItem(item, item.width / 2, item.height / 2);
+      if (extraSlot.contains(point)) {
+        if (item.canOfferSkill) selectExtra(index);
+        return;
+      }
+      if (extraIndex === index) selectExtra(-1);
+    }
     if (item.y > splitLine.y && item.selectable) {
       let i, magnet, pos, itemdiff;
       let diff = 17308, idx = -1;
@@ -473,7 +608,9 @@ GraphicsBox {
         continue;
       }
       const resultIdx = root.dataModel.resultInt.findIndex(e => Number(e) === i);
-      if (resultIdx !== -1) {
+      if (i === root.extraIndex) {
+        pos = root.mapFromItem(extraSlot, 0, 0);
+      } else if (resultIdx !== -1) {
         magnet = resultList.itemAt(resultIdx);
         pos = root.mapFromItem(resultArea, magnet.x, magnet.y);
       } else {

@@ -339,6 +339,54 @@ function T:testFiveDrawsCanTurnThenNextFiveExchangeOnlyTheTwoMains()
   end)
 end
 
+local function checkZhengjingMove(timeout)
+  local done = false
+  FkTest.runInRoom(function()
+    local room = FkTest.room
+    fixture.installBlankGenerals(room, {"wu","wei","wu","qun","wei","jin","han","shu"})
+    local other, winner, lord = table.unpack(room.players)
+    for _, p in ipairs(room.players) do p:throwAllCards("h") end
+    fixture.installDualGenerals(room, lord, { main = "qiao_heg__em_wu010", deputy = "qiao_heg__wu028", kingdom = "wu" })
+    fixture.installDualGenerals(room, winner, { main = "qiao_heg__wu006", deputy = "qiao_heg__wu015b", kingdom = "wu" })
+    room.current, lord.phase = lord, Player.Play
+    local low = room:printCard("qiao__peach", Card.Heart, 7)
+    room:obtainCard(lord, low, false, fk.ReasonJustMove)
+    room:obtainCard(winner, room:printCard("qiao__peach", Card.Heart, 8), false, fk.ReasonJustMove)
+    local crossbow = room:printCard("qiao__crossbow", Card.Spade, 2)
+    local armour = room:printCard("qiao__eight_diagram", Card.Spade, 2)
+    room:moveCardIntoEquip(lord, crossbow.id, "test", true, lord)
+    room:moveCardIntoEquip(other, armour.id, "test", true, other)
+    winner.serverplayer:setState(fk.Player_Robot)
+    local name, asked = "qiao__skill_em_wu010_3", false
+    fixture.withSkillRequests(room, "choose_players_to_move_card_in_board", {
+      askToUseActiveSkill = function(self, who, args, original)
+        asked = true
+        lu.assertIs(who, winner)
+        lu.assertFalse(args.cancelable)
+        if timeout then return false end
+        local ok, result = original(self, who, args)
+        lu.assertTrue(ok)
+        lu.assertIs(result.targets[1], lord)
+        return ok, result
+      end,
+    }, function() room:handleUseCardReply(lord, reply(name, winner, {low.id})) end)
+    lu.assertTrue(asked)
+    lu.assertIs(room:getCardOwner(armour.id), other)
+    lu.assertEquals(room:getCardArea(crossbow.id), Card.PlayerEquip)
+    lu.assertFalse(room:getCardOwner(crossbow.id) == lord)
+    done = true
+  end)
+  lu.assertTrue(done)
+end
+
+function T:testZhengjingRobotChoosesLosingThirdSeat()
+  checkZhengjingMove(false)
+end
+
+function T:testZhengjingTimeoutCannotMoveFirstSeatsArmour()
+  checkZhengjingMove(true)
+end
+
 function T:testZhengjingComparesOneHandCardAgainstEachEqualHpOpponent()
   scenario("wu","qiao_heg__em_wu010",function(room,lord,_,_,low,tie,high)
     local name = "qiao__skill_em_wu010_3"
@@ -1482,5 +1530,63 @@ end
 function T:testTianmingSubstitutesWoodForOneActualHand() tianmingWithWood(false) end
 function T:testTianmingSubstitutesWoodForOneProtectedHand() tianmingWithWood(false, true) end
 function T:testTianmingWithNoHandStillDrawsWithoutPaying() tianmingWithWood(true) end
+
+local function zhengjingTwoCardReply(blockWeapon)
+  scenario("wu", "qiao_heg__em_wu010", function(room, lord, winner, other)
+    local name = "qiao__skill_em_wu010_3"
+    lord:throwAllCards("h")
+    winner:throwAllCards("h")
+    local low = room:printCard("qiao__peach", Card.Heart, 2)
+    room:obtainCard(lord, low, false, fk.ReasonJustMove)
+    room:obtainCard(winner, room:printCard("qiao__peach", Card.Heart, 13), false, fk.ReasonJustMove)
+    local function equip(p, key)
+      local id = room:printCard(key, Card.Spade, 2).id
+      room:moveCardIntoEquip(p, id, "test", true, p)
+      return id
+    end
+    local weapon = equip(lord, "qiao__crossbow")
+    local treasure = equip(lord, "qiao__bronze_sparrow")
+    local outside = equip(other, "qiao__eight_diagram")
+    local asks = 0
+    fixture.withSkillRequests(room, name, {
+      askToChooseToMoveCardInBoard = function(_, who, params)
+        lu.assertIs(who, winner)
+        lu.assertFalse(params.cancelable)
+        return { lord, winner }
+      end,
+      askToChooseCard = function(_, who, params)
+        asks = asks + 1
+        lu.assertIs(who, winner)
+        lu.assertFalse(params.cancelable)
+        local groups = params.flag.card_data
+        lu.assertEquals(#groups, 1)
+        lu.assertItemsEquals(groups[1][2], { weapon, treasure })
+        if blockWeapon then
+          equip(winner, "qiao__blade")
+          return weapon
+        end
+        return outside
+      end,
+    }, function() room:handleUseCardReply(lord, reply(name, winner, {low.id})) end)
+    lu.assertEquals(asks, 1)
+    lu.assertIs(room:getCardOwner(outside), other)
+    local moved = 0
+    for _, id in ipairs({weapon, treasure}) do
+      lu.assertEquals(room:getCardArea(id), Card.PlayerEquip)
+      if room:getCardOwner(id) == winner then moved = moved + 1
+      else lu.assertIs(room:getCardOwner(id), lord) end
+    end
+    lu.assertEquals(moved, 1)
+    if blockWeapon then lu.assertIs(room:getCardOwner(treasure), winner) end
+  end)
+end
+
+function T:testZhengjingInvalidCardReplyStillMovesOneLoserCard()
+  zhengjingTwoCardReply(false)
+end
+
+function T:testZhengjingRechecksDestinationAfterCardReply()
+  zhengjingTwoCardReply(true)
+end
 
 return { name = "qiao_fa_lords_wqj" }, { name = "qiao_fa_lords_wqj_metadata" }

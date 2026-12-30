@@ -21,7 +21,6 @@ local bladePrefix = reveal .. "-turn-qiao_blade-"
 local bladeSuits = "qiao_blade_bans"
 local yujue = "qiao_reveal_yujue-turn"
 local yongyi = "qiao_reveal_yongyi-turn"
-local tempGrants = "qiao_fa_temp_grants"
 Fk:loadTranslationTable {
   qiao_portrait_reveal = "禁明置",
   qiao_portrait_gushe = "激词",
@@ -49,11 +48,6 @@ local function distanceEffect(ids, description)
   end
   if #names == 0 then return end
   return description:format(table.concat(names, "、"))
-end
-
-local function grantsForTurn(value)
-  local names = table.map(value, function(name) return "〖" .. Fk:translate(name) .. "〗" end)
-  return "获得" .. table.concat(names, "、") .. "。"
 end
 
 local entries = {
@@ -161,7 +155,13 @@ local entries = {
   { "qiao_lieyi_prevent-turn", "qiao__skill_han019_1", function(_, player)
     return "防止" .. seat(player) .. "造成的伤害。"
   end },
-  { "qiao_gudu_pending-turn", "qiao__skill_han019_2", function(value)
+  { "qiao_gudu_pending-turn", "qiao__skill_han019_2", function(value, player)
+    local extra = player:getMark("qiao_gudu_extra-turn")
+    if extra > 0 then
+      local cost = extra == value and "地主失去额外技能〖蛊毒〗" or
+        "发动者移除来源武将牌，地主的额外技能改为失去〖蛊毒〗"
+      return ("本回合结束时，失去1点体力，若仍存活，%s。共%d次。"):format(cost, value)
+    end
     return ("本回合结束时，失去1点体力，若仍存活，移除发动〖蛊毒〗的武将牌。共%d次。")
       :format(value)
   end },
@@ -182,11 +182,6 @@ local entries = {
   end },
   { "qiao_luoshui_pending-turn", "qiao__luoshui_zhishi", "本回合下个阶段改为判定阶段，开始前将【洛水之誓】置回判定区。",
     displayTitle = "洛水之誓" },
-  { "qiao_junshi_grant-turn", "qiao__skill_em_qun004_3", "获得〖乱击〗。" },
-  { "qiao_suzhi_langgu", "qiao__skill_am_jinwei003_1", "获得〖狼顾〗。" },
-  { "qiao_liushi_grants-turn", "qiao__skill_em_shu001_flag", grantsForTurn, displayTitle = "率义旗" },
-  { "qiao_fenghuo_grants-turn", WuFlag.FLAG, function(value) return grantsForTurn(value), "授技" end,
-    displayTitle = "烽火图" },
 }
 
 local watched = {
@@ -194,7 +189,6 @@ local watched = {
   [reveal] = true, [yujue] = true, [yongyi] = true, [WeiFlag.TEMP] = true,
   [bladeSuits] = true, [WuHistory.FENXUN_MARK] = true,
   ["qiao_bingjie_checked-turn"] = true,
-  [tempGrants] = true,
   [JinFlag.taken] = true, [JinFlag.shown] = true,
 }
 for _, entry in ipairs(entries) do watched[entry[1]] = true end
@@ -318,16 +312,6 @@ function M.append(states, player, append)
   end
 
   local related = {}
-  for _, entry in ipairs(player:getTableMark(tempGrants)) do
-    local source = room:getPlayerById(entry.source)
-    local pingming = entry.skill == "qiao__skill_shu013_2"
-    local skill = pingming and "qiao__skill_em_shu013_2" or "qiao__skill_em_wei014_2"
-    local grant = Fk:translate(entry.skill)
-    if source then
-      append(states, tempGrants .. source.id .. entry.skill, skill,
-        ("从%s获得〖%s〗，直到%s下回合开始。"):format(seat(source), grant, seat(source)))
-    end
-  end
   local ownTarget = player:getMark(WuHistory.FENXUN_MARK)
   for _, other in ipairs(room.alive_players) do
     if (other.id == ownTarget or other:getMark(WuHistory.FENXUN_MARK) == player.id) and SP.present(other) then
